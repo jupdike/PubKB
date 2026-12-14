@@ -5,6 +5,7 @@ import { stat } from 'node:fs/promises';
 import { ConfigError, loadConfig } from './core/config.ts';
 import { formatChecks, runDoctor } from './doctor.ts';
 import { PortInUseError, serveBanner, startServer } from './serve.ts';
+import { install, restart, ServiceError, status, uninstall } from './service.ts';
 
 const USAGE = `Usage: pubkb <command>
 
@@ -12,6 +13,12 @@ Commands:
   doctor [--json]   Check Node, config, library folders, pdftotext, the port,
                     OpenAlex and TheBrain.
   serve [--quiet]   Serve the library at the local URLs the brain links to.
+  service <action>  macOS: run pubkb serve at login (launchd user agent).
+    install [--node <path>] [--print]   write the plist and load it
+                                        (--print: show the plist, change nothing)
+    uninstall                           unload it and remove the plist
+    restart                             restart it (after npm run build)
+    status                              show the agent and the port
 
 Planned (see PLAN.md): mcp, init, ingest.`;
 
@@ -25,6 +32,8 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'serve':
       return serve(args.includes('--quiet'));
+    case 'service':
+      return service(args);
     case 'mcp':
     case 'init':
     case 'ingest':
@@ -67,10 +76,39 @@ async function serve(quiet: boolean): Promise<number> {
   return 0;
 }
 
+async function service([action, ...args]: string[]): Promise<number> {
+  switch (action) {
+    case 'install': {
+      const i = args.indexOf('--node');
+      const node = i >= 0 ? args[i + 1] : undefined;
+      if (i >= 0 && !node) {
+        console.error('--node needs a path.');
+        return 2;
+      }
+      console.log(await install({ node, print: args.includes('--print') }));
+      return 0;
+    }
+    case 'uninstall':
+      console.log(await uninstall());
+      return 0;
+    case 'restart':
+      console.log(await restart());
+      return 0;
+    case 'status': {
+      const { text, healthy } = await status();
+      console.log(text);
+      return healthy ? 0 : 1;
+    }
+    default:
+      console.error(`Usage: pubkb service install|uninstall|restart|status\n\n${USAGE}`);
+      return 2;
+  }
+}
+
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (err) {
-  if (!(err instanceof ConfigError)) throw err;
+  if (!(err instanceof ConfigError) && !(err instanceof ServiceError)) throw err;
   console.error(err.message);
   process.exitCode = 1;
 }

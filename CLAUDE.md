@@ -27,6 +27,9 @@ commit.
 All of these share `src/core/`.
 
 - `pubkb serve` — HTTP server on `config.port`, serving the library.
+- `pubkb service install|uninstall|restart|status` — macOS: runs `pubkb serve`
+  at login as a launchd user agent. The plist is written to
+  `~/Library/LaunchAgents/` at install time and never committed.
 - `pubkb mcp` — MCP server over stdio.
 - `pubkb init` — creates the thought types, tags and link types in the brain
   named in `pubkb-brain.txt`.

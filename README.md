@@ -12,7 +12,8 @@ filing the PDF, and adding the thought and its links. You do the vetting: you
 choose every paper and download it yourself.
 
 > **Status:** phases 0–2 done (config, library folders, `pubkb doctor`,
-> `pubkb serve`, the OpenAlex client and its cache). See [PLAN.md](PLAN.md).
+> `pubkb serve` and `pubkb service` to run it at login on macOS, the OpenAlex
+> client and its cache). See [PLAN.md](PLAN.md).
 
 ## The three parts
 
@@ -62,6 +63,7 @@ PubKB/
 │   ├── cli.ts             the `pubkb` command
 │   ├── doctor.ts          `pubkb doctor`
 │   ├── serve.ts           `pubkb serve`
+│   ├── service.ts         `pubkb service` (launchd agent for `pubkb serve`, macOS)
 │   └── core/              config, library, meta files, URLs, pdftotext, OpenAlex and TheBrain clients
 └── test/                  node:test suite (synthetic PDFs only)
 ```
@@ -105,9 +107,58 @@ PubKB is meant to work for anyone, starting from an empty folder.
 5. *(Once built)* Run `pubkb init` to create the thought types, tags and link
    types in the brain.
 6. Start `pubkb serve` and leave it running (Ctrl-C stops it; `--quiet` turns
-   off the request log). Open `http://localhost:<port>/` to see the library.
-   Drop PDFs into the library's `ingest/` folder, and ask your agent to
-   "ingest the inbox."
+   off the request log), or on macOS run `pubkb service install` once so it
+   starts at every login (see below). Open `http://localhost:<port>/` to see
+   the library. Drop PDFs into the library's `ingest/` folder, and ask your
+   agent to "ingest the inbox."
+
+## Running `pubkb serve` at login (macOS)
+
+The local links in the brain only work while `pubkb serve` is running.
+`pubkb service` runs it as a launchd user agent that starts at login and
+restarts if it stops:
+
+```sh
+npm run build                     # the agent runs dist/cli.js
+pubkb service install --print     # optional: show the plist, change nothing
+pubkb service install             # write the plist and load the agent
+pubkb service status              # agent state, and whether pubkb holds the port
+pubkb doctor                      # "Port  <port>: pubkb serve is running"
+```
+
+| Command | Does |
+|---|---|
+| `install [--node <path>]` | Writes `~/Library/LaunchAgents/local.pubkb.serve.plist` and loads it with `launchctl bootstrap gui/$UID`. Running it again replaces the old one. |
+| `restart` | `launchctl kickstart -k`: run it after `npm run build` so the agent picks up the new code. |
+| `status` | Exits 0 only if the plist is installed, the agent is loaded and pubkb answers on the port. |
+| `uninstall` | `launchctl bootout`, then deletes the plist. The logs stay. |
+
+- **The plist is generated, never committed**, because it holds absolute paths
+  for this machine: node, this repo, your home folder. It doesn't hold the
+  port; `pubkb serve` reads that from `pubkb.config.json` as always.
+- **Node:** launchd's `PATH` is minimal, so the plist names node by absolute
+  path. `install` uses the node you run it with, through the `PATH` link to it
+  (Homebrew's `/opt/homebrew/bin/node`, not the versioned Cellar folder an
+  upgrade deletes). Pass `--node <path>` to choose another. If you switch
+  Node installs, run `install` again.
+- **Environment:** launchd doesn't read your shell profile. `.env` is read as
+  usual (it's in the repo). If `PUBKB_LIBRARY_DIR` is set in your shell when
+  you run `install`, it's copied into the plist.
+- **Logs** go to `~/Library/Logs/pubkb/serve.log` (the agent runs `serve --quiet`,
+  so that's startup lines and errors, not every request).
+- **If it keeps exiting:** launchd restarts it every 10 seconds or so, and the
+  log says why. The usual causes are that something else holds the port, or
+  that the library folder isn't there (an unmounted drive, say). It comes up
+  by itself once that's fixed.
+- **Privacy folders:** if the repo or library is under `~/Documents`,
+  `~/Desktop` or `~/Downloads`, macOS asks the first time the agent's node
+  reaches into that folder ("node would like to access files in your
+  Documents folder"). Click Allow. macOS ties the permission to the node
+  binary, so expect to be asked again after a Node upgrade. If you clicked
+  Don't Allow, the log shows "Operation not permitted". To fix it, turn node
+  on in System Settings → Privacy & Security → Files and Folders (or give it
+  Full Disk Access), then run `pubkb service restart`. Or keep the repo and
+  library outside those folders.
 
 ## Data sources and licensing
 
