@@ -18,7 +18,8 @@ choose every paper and download it yourself.
 1. **The brain ("PubKB Brain").** A TheBrain brain holding only open
    bibliographic metadata (CC0 data from OpenAlex and arXiv). It can be synced to
    TheBrain Cloud and shared publicly. It contains **no PDFs, no full text, and
-   by default no abstracts.**
+   no abstracts except arXiv's CC0 ones** (attached as text files; set
+   `publicAbstracts` to `"none"` to leave those out too).
 2. **The library.** A git-ignored folder on your machine with an `ingest/`
    inbox and a `data/` store. `data/` holds the PDFs, extracted text, abstracts
    and metadata, each file named by the paper's work key (e.g.
@@ -114,6 +115,11 @@ PubKB is meant to work for anyone, starting from an empty folder.
 
 PubKB is an independent project. It is not affiliated with or endorsed by
 OpenAlex, arXiv, ORCID or ROR.
+
+## License
+
+The code and docs in this repo are dedicated to the public domain under
+[CC0 1.0](LICENSE).
 
 ## Using PubKB from other projects
 

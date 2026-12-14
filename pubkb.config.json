@@ -1,6 +1,6 @@
 {
   "port": 8780,
   "libraryDir": "../pubkb-library/",
-  "publicAbstracts": "none",
+  "publicAbstracts": "arxiv-cc0",
   "textExtraction": "pdftotext -layout"
 }

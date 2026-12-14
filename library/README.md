@@ -10,3 +10,8 @@ git-ignored.
 
 To keep the library somewhere else (an external drive, say), set
 `PUBKB_LIBRARY_DIR` in `.env`.
+
+The library can be its own git repo (kept private) that tracks only
+`data/meta/`, as a versioned backup from which the brain can be rebuilt. Its
+`.gitignore` should leave out `ingest/` and everything in `data/` except
+`meta/`. See the "Library metadata" decision in PLAN.md.

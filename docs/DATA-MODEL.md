@@ -15,6 +15,13 @@ W-id and the old key is added to `aliases`. The server redirects the old key, so
 URLs already stored in the brain keep working. `pubkb doctor` can optionally
 rewrite those URLs in the brain.
 
+**One key per work, not per version.** A preprint and its published version are
+one work. If OpenAlex gives them separate W-ids, the key is the published
+version's W-id and the preprint's W-id goes in `aliases`. If only the preprint
+is known so far, its W-id is the key until the published version turns up. At
+that point the files are renamed and the preprint's W-id becomes an alias, just
+as with a `PKB-` key.
+
 When looking up a paper, identifiers are tried in this order: OpenAlex W-id →
 DOI → arXiv ID (without its version number) → normalized title plus year (only
 as a fallback, and the human must confirm the match).
@@ -48,6 +55,7 @@ library/
   "authors": [
     { "position": 1, "name": "…", "openalex": "A…", "orcid": "0000-…", "institutions": ["I…"] }
   ],
+  "venue": { "openalex": "S…", "name": "…", "type": "conference" },
   "references": ["W…", "W…"],
   "pdf": { "file": "pdf/W2741809807.pdf", "sha256": "…", "source": "https://…", "addedAt": "…", "pages": 15 },
   "text": { "file": "text/W2741809807.txt", "status": "ok", "tool": "pdftotext -layout", "poppler": "26.04.0" },
@@ -84,6 +92,9 @@ An alias key returns a 301 redirect to the canonical key. An unknown key returns
 - **Publication** — named by its title.
 - **Person** — named by display name.
 - **Organization** — named by institution name.
+- **Venue** — a journal or conference, named by its display name. Created only
+  when there's an OpenAlex source ID, the same rule as for people. Repositories
+  such as arXiv don't get a Venue thought.
 
 ### Tags
 
@@ -91,17 +102,19 @@ An alias key returns a 301 redirect to the canonical key. An unknown key returns
 |---|---|---|
 | Status (Publication) | `Verified`, `Resolved`, `Unresolved` | Verified: PDF on disk, matched to OpenAlex/arXiv, SHA-256 recorded. Resolved: has an OpenAlex ID or DOI, no PDF. Unresolved: raw citation string only. |
 | Status (Person / Org) | `Verified` | Person: has a confirmed ORCID. Organization: has a ROR ID. |
-| Version | `Preprint`, `Published` | Which version the on-disk PDF is. |
+| Version | `Preprint`, `Published` | Which version the on-disk PDF is. The thought itself stands for the work, both versions. |
+| Venue type (Venue) | `Journal`, `Conference` | From the OpenAlex source type. |
 | Year | `1936`, `2004`, … | The **earliest** public date (preprint, tech report or publication). Other dates go in `discrepancies` and the note. |
 
 ### Links
 
 | Link type | Parent → child | Arrow reads | Notes |
 |---|---|---|---|
-| `Cites` | cited → citing | citing → cited | Direction / one-way flags are an open decision (PLAN.md). |
+| `Cites` | cited → citing | citing → cited | The arrow points from child to parent. Not one-way for now (see PLAN.md). |
 | `Authored` | Person → Publication | Person → Publication | Author position recorded in the note's `pubkb` block. |
 | `Affiliated` | Organization → Publication | Organization → Publication | Affiliations belong to authorships, not to people permanently. |
-| `Same work` | jump | — | Preprint ↔ published, tech report ↔ journal version. |
+| `Published in` | Venue → Publication | Publication → Venue | The published version's venue. |
+| `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. |
 | `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. |
 
 Thought types, tags and link types are created by `pubkb init`. Their API
@@ -126,6 +139,7 @@ Anything below this line belongs to the human (or Cerebro). pubkb never edits it
 
 - **Person:** `orcid`, `openalex` (author ID).
 - **Organization:** `ror`, `openalex` (institution ID).
+- **Venue:** `openalex` (source ID), `issn_l` when there is one.
 
 The `pubkb` block makes every identifier visible to TheBrain search, so an agent
 can find a thought by DOI.
@@ -137,6 +151,14 @@ Local (work only on the owner's machine): `PDF (local)`, `Abstract (local)`,
 
 Public: `DOI` → `https://doi.org/<doi>`, `arXiv` → `https://arxiv.org/abs/<id>`,
 `OpenAlex` → `https://openalex.org/<W-id>`.
+
+### File attachment: the arXiv abstract
+
+When `publicAbstracts` is `"arxiv-cc0"` and the abstract came from arXiv, it is
+attached to the Publication thought as a text file, `abstract.md`, with a line
+naming arXiv as the source and CC0 as the license. Abstracts from any other
+source (publisher, OpenAlex, clipped from the PDF) are never attached; they stay
+in the local library.
 
 ## Status lifecycle
 
