@@ -11,7 +11,8 @@ identifying the paper, fetching open metadata, extracting the text and abstract,
 filing the PDF, and adding the thought and its links. You do the vetting: you
 choose every paper and download it yourself.
 
-> **Status:** design stage. No code yet. See [PLAN.md](PLAN.md).
+> **Status:** phase 0 done (config, library folders, `pubkb doctor`). See
+> [PLAN.md](PLAN.md).
 
 ## The three parts
 
@@ -57,7 +58,11 @@ PubKB/
 ├── library/               git-ignored except its README
 │   ├── ingest/            drop PDFs here
 │   └── data/              pdf/ text/ abstract/ meta/ cache/
-└── src/                   (to be written)
+├── src/
+│   ├── cli.ts             the `pubkb` command
+│   ├── doctor.ts          `pubkb doctor`
+│   └── core/              config, library, pdftotext, OpenAlex and TheBrain clients
+└── test/                  node:test suite (synthetic PDFs only)
 ```
 
 ## Configuration
@@ -76,7 +81,7 @@ local URLs from the config; it never hard-codes them.
 
 - **TheBrain** desktop app with the local API enabled, plus its local API key
   (Settings → User → Local API Key).
-- **Node.js 22+**.
+- **Node.js 22.18+** (it runs the TypeScript sources and tests directly).
 - **Poppler** (`pdftotext`):
   - macOS: `brew install poppler`
   - Debian/Ubuntu: `sudo apt install poppler-utils`
@@ -90,7 +95,10 @@ PubKB is meant to work for anyone, starting from an empty folder.
 1. Fork or clone this repo.
 2. In TheBrain, create a new, empty brain. Copy its Brain ID into
    `pubkb-brain.txt`, replacing the existing ID.
-3. Run `cp .env.example .env` and fill in your keys.
+3. Run `cp .env.example .env` and fill in your keys. Then run `npm install`,
+   `npm run build` and `node dist/cli.js doctor` (or `npm link` once, then
+   `pubkb doctor`) to check the setup. The doctor creates any missing library
+   folders, but never the library folder itself.
 4. Choose a port in `pubkb.config.json`, or keep the default. It's permanent
    from this point on.
 5. *(Once built)* Run `pubkb init` to create the thought types, tags and link

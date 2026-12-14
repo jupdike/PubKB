@@ -8,7 +8,7 @@ bulk import.
 
 Each phase ends with something that works on its own.
 
-0. **Scaffold.** Load the config (`pubkb.config.json`, `.env`,
+0. ✅ **Scaffold.** Load the config (`pubkb.config.json`, `.env`,
    `pubkb-brain.txt`), create the library folders, and write a `pubkb doctor`
    that checks Node, `pdftotext`, the API keys, and whether the TheBrain local
    API can be reached and the brain opened.
