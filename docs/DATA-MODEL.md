@@ -102,7 +102,7 @@ An alias key returns a 301 redirect to the canonical key. An unknown key returns
 | `Authored` | Person → Publication | Person → Publication | Author position recorded in the note's `pubkb` block. |
 | `Affiliated` | Organization → Publication | Organization → Publication | Affiliations belong to authorships, not to people permanently. |
 | `Same work` | jump | — | Preprint ↔ published, tech report ↔ journal version. |
-| `Member of` | jump: Person ↔ Organization | — | Optional, informational. |
+| `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. |
 
 Thought types, tags and link types are created by `pubkb init`. Their API
 representation is to be checked against the TheBrain API docs
