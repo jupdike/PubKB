@@ -1,0 +1,6 @@
+{
+  "port": 8780,
+  "libraryDir": "./library",
+  "publicAbstracts": "none",
+  "textExtraction": "pdftotext -layout"
+}

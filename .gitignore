@@ -1,0 +1,22 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local library (PDFs, text, abstracts, metadata, caches)
+library/*
+!library/README.md
+
+# Build / deps
+node_modules/
+dist/
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local MCP config may contain absolute paths
+.mcp.json
