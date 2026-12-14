@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { type Config, loadConfig } from '../src/core/config.ts';
 import { normalizeBaseUrl } from '../src/core/thebrain.ts';
@@ -93,8 +93,10 @@ test('OpenAlex: invalid, inactive and missing keys', async () => {
   });
 });
 
-test('Port: warns when something is listening, never suggests another port', async () => {
-  const server = createServer().listen(0, 'localhost');
+test('Port: warns when something else is listening, never suggests another port', async () => {
+  // A TCP server that never answers HTTP, so the /health probe has to time out.
+  const sockets = new Set<Socket>();
+  const server = createServer((s) => void sockets.add(s)).listen(0, 'localhost');
   await new Promise((resolve) => server.once('listening', resolve));
   const port = (server.address() as { port: number }).port;
   try {
@@ -102,6 +104,7 @@ test('Port: warns when something is listening, never suggests another port', asy
     assert.equal(busy?.status, 'warn');
     assert.doesNotMatch(busy!.detail, /change|another port|different port/i);
   } finally {
+    for (const s of sockets) s.destroy();
     await new Promise((resolve) => server.close(resolve));
   }
   const [free] = await checkPort({ port } as Config);

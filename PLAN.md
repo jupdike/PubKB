@@ -12,7 +12,7 @@ Each phase ends with something that works on its own.
    `pubkb-brain.txt`), create the library folders, and write a `pubkb doctor`
    that checks Node, `pdftotext`, the API keys, and whether the TheBrain local
    API can be reached and the brain opened.
-1. **Library server.** `pubkb serve` serves `/w/<key>`, `/w/<key>/pdf`,
+1. ✅ **Library server.** `pubkb serve` serves `/w/<key>`, `/w/<key>/pdf`,
    `/abstract` and `/text`, plus alias redirects. It needs no brain yet.
 2. **OpenAlex client.** Lookups by W-id, DOI, arXiv ID, title search, ORCID and
    source (venue) ID; finding the published version of a preprint;

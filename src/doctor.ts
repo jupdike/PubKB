@@ -1,14 +1,14 @@
 // `pubkb doctor`: checks that everything pubkb depends on is in place.
 //
 // Phase 0 covers the setup: Node, the config files, the library folders,
-// pdftotext, the port, OpenAlex and TheBrain. Later phases add the checks that
+// pdftotext, the port (and whether pubkb serve holds it), OpenAlex and TheBrain. Later phases add the checks that
 // the library and the brain agree (missing files, orphan thoughts, broken aliases).
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { type Config, ConfigError, loadConfig, type LoadOptions } from './core/config.ts';
+import { type Config, ConfigError, loadConfig, type LoadOptions, localBaseUrl } from './core/config.ts';
 import { type FetchFn, HttpError, isUnreachable, unreachableReason } from './core/http.ts';
 import { ensureLibraryDirs } from './core/library.ts';
 import { getRateLimit } from './core/openalex.ts';
@@ -57,7 +57,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<Check[]> {
   const results = await Promise.all([
     checkLibrary(config),
     checkPdftotext(config),
-    checkPort(config),
+    checkPort(config, fetchFn),
     checkOpenAlex(config, fetchFn),
     checkTheBrain(config, fetchFn),
   ]);
@@ -114,8 +114,11 @@ export async function checkPdftotext(config: Config | undefined): Promise<Check[
   return checks;
 }
 
-/** Warns when something is already listening on the configured port. */
-export async function checkPort(config: Config): Promise<Check[]> {
+/**
+ * Checks the configured port: free, or taken by pubkb serve (fine), or taken by
+ * something else (a warning).
+ */
+export async function checkPort(config: Pick<Config, 'port'>, fetchFn: FetchFn = fetch): Promise<Check[]> {
   const inUse = await new Promise<boolean>((resolve) => {
     const socket = connect({ host: 'localhost', port: config.port });
     socket.setTimeout(1_000);
@@ -123,11 +126,16 @@ export async function checkPort(config: Config): Promise<Check[]> {
     socket.once('timeout', () => (socket.destroy(), resolve(false)));
     socket.once('error', () => resolve(false));
   });
+  if (!inUse) return [ok('Port', `${config.port} is free`)];
+  const isPubkb = await fetchFn(`${localBaseUrl(config)}/health`, { signal: AbortSignal.timeout(1_000) })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((body: unknown) => (body as { service?: string } | null)?.service === 'pubkb')
+    .catch(() => false);
   // Never suggest a different port: it is part of every local URL in the brain.
   return [
-    inUse
-      ? warn('Port', `${config.port} is in use. If that's not \`pubkb serve\`, stop whatever is using it.`)
-      : ok('Port', `${config.port} is free`),
+    isPubkb
+      ? ok('Port', `${config.port}: pubkb serve is running`)
+      : warn('Port', `${config.port} is in use by something other than pubkb serve. Stop whatever is using it.`),
   ];
 }
 

@@ -11,8 +11,8 @@ identifying the paper, fetching open metadata, extracting the text and abstract,
 filing the PDF, and adding the thought and its links. You do the vetting: you
 choose every paper and download it yourself.
 
-> **Status:** phase 0 done (config, library folders, `pubkb doctor`). See
-> [PLAN.md](PLAN.md).
+> **Status:** phases 0–1 done (config, library folders, `pubkb doctor`,
+> `pubkb serve`). See [PLAN.md](PLAN.md).
 
 ## The three parts
 
@@ -61,7 +61,8 @@ PubKB/
 ├── src/
 │   ├── cli.ts             the `pubkb` command
 │   ├── doctor.ts          `pubkb doctor`
-│   └── core/              config, library, pdftotext, OpenAlex and TheBrain clients
+│   ├── serve.ts           `pubkb serve`
+│   └── core/              config, library, meta files, URLs, pdftotext, OpenAlex and TheBrain clients
 └── test/                  node:test suite (synthetic PDFs only)
 ```
 
@@ -103,7 +104,9 @@ PubKB is meant to work for anyone, starting from an empty folder.
    from this point on.
 5. *(Once built)* Run `pubkb init` to create the thought types, tags and link
    types in the brain.
-6. Start `pubkb serve`, drop PDFs into `library/ingest/`, and ask your agent to
+6. Start `pubkb serve` and leave it running (Ctrl-C stops it; `--quiet` turns
+   off the request log). Open `http://localhost:<port>/` to see the library.
+   Drop PDFs into the library's `ingest/` folder, and ask your agent to
    "ingest the inbox."
 
 ## Data sources and licensing

@@ -24,6 +24,7 @@ export function libraryPaths(root: string) {
     pdf: (key: string) => at('data', 'pdf', `${key}.pdf`),
     text: (key: string) => at('data', 'text', `${key}.txt`),
     abstract: (key: string) => at('data', 'abstract', `${key}.md`),
+    metaDir: at('data', 'meta'),
     meta: (key: string) => at('data', 'meta', `${key}.json`),
     openalexCache: at('data', 'cache', 'openalex'),
   };

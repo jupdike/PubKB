@@ -8,7 +8,7 @@ files on disk and appears in local URLs.
 | Case | Key | Example |
 |---|---|---|
 | Found in OpenAlex | the OpenAlex work ID | `W2741809807` |
-| Not found in OpenAlex (tech report, thesis, etc.) | `PKB-` + 10 random base32 characters | `PKB-7QH2M4XK9D` |
+| Not found in OpenAlex (tech report, thesis, etc.) | `PKB-` + 10 random [Crockford base32](https://www.crockford.com/base32.html) characters (`0-9`, `A-Z` without `I L O U`) | `PKB-7QH2M4XK9D` |
 
 If a `PKB-` work is matched to OpenAlex later, its files are renamed to the
 W-id and the old key is added to `aliases`. The server redirects the old key, so
@@ -65,6 +65,11 @@ library/
 }
 ```
 
+A meta file's `key` must match its file name. Meta files are always written
+atomically (a temporary file in the same folder, then a rename). Readers never
+see half a file, and `pubkb serve` notices new aliases without a restart,
+because every write changes the folder's modification time.
+
 Resolved and Unresolved stubs (papers with no PDF) have no meta file. They exist
 only in the brain, with their identifiers in the `pubkb` note block. A stub gets
 a meta file when it's promoted to Verified.
@@ -81,9 +86,17 @@ The base is `http://localhost:<port>`, where `<port>` comes from
 | `/w/<key>/abstract` | The abstract as Markdown (`text/markdown`) |
 | `/w/<key>/text` | The extracted text (`text/plain`) |
 | `/w/<key>/meta` | The meta JSON |
+| `/` | A list of every work in the library, by year |
+| `/health` | `{"service": "pubkb"}`, so `pubkb doctor` can tell pubkb from anything else on the port |
 
-An alias key returns a 301 redirect to the canonical key. An unknown key returns
-404.
+An alias key returns a 301 redirect to the same route under the canonical key.
+An unknown key, or a file the library doesn't have (no PDF yet, say), returns
+404. Only `GET` and `HEAD` are allowed.
+
+The server listens on `127.0.0.1` and `::1` only, so `localhost` works whichever
+address it resolves to. It refuses (403) any request whose `Host` isn't
+`localhost`, `127.0.0.1` or `[::1]`, so a web page can't read the library by
+pointing its own domain at your machine (DNS rebinding).
 
 ## Brain schema
 

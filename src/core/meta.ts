@@ -1,0 +1,126 @@
+// Meta files (data/meta/<key>.json), work keys and alias resolution.
+// The schema is in docs/DATA-MODEL.md.
+
+import { randomBytes } from 'node:crypto';
+import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { libraryPaths } from './library.ts';
+
+export interface WorkMeta {
+  key: string;
+  aliases?: string[];
+  status?: 'verified' | 'resolved' | 'unresolved';
+  version?: 'preprint' | 'published';
+  ids?: { openalex?: string; doi?: string; arxiv?: string };
+  title?: string;
+  year?: number;
+  years?: Record<string, number>;
+  authors?: { position?: number; name: string; openalex?: string; orcid?: string; institutions?: string[] }[];
+  venue?: { openalex?: string; name?: string; type?: string };
+  references?: string[];
+  pdf?: { file?: string; sha256?: string; source?: string; addedAt?: string; pages?: number };
+  text?: { file?: string; status?: 'ok' | 'unavailable'; tool?: string; poppler?: string };
+  abstract?: { file?: string; source?: string; public?: boolean };
+  brain?: { thoughtId?: string };
+  discrepancies?: string[];
+}
+
+/** An OpenAlex work ID, or PKB- plus 10 Crockford base32 characters. */
+export const WORK_KEY = /^(?:W\d{1,15}|PKB-[0-9A-HJKMNP-TV-Z]{10})$/;
+
+export function isWorkKey(value: string): boolean {
+  return WORK_KEY.test(value);
+}
+
+export async function readMeta(libraryDir: string, key: string): Promise<WorkMeta> {
+  if (!isWorkKey(key)) throw new Error(`Not a work key: ${key}`);
+  const parsed = JSON.parse(await readFile(libraryPaths(libraryDir).meta(key), 'utf8')) as WorkMeta;
+  if (!parsed || typeof parsed !== 'object' || parsed.key !== key) {
+    throw new Error(`data/meta/${key}.json doesn't describe ${key}`);
+  }
+  return parsed;
+}
+
+/**
+ * Writes a meta file atomically: a temporary file in the same folder, then a
+ * rename. Readers never see half a file, and the meta folder's modification
+ * time changes on every write, which AliasIndex relies on.
+ */
+export async function writeMeta(libraryDir: string, meta: WorkMeta): Promise<void> {
+  if (!isWorkKey(meta.key)) throw new Error(`Not a work key: ${meta.key}`);
+  const file = libraryPaths(libraryDir).meta(meta.key);
+  const tmp = path.join(path.dirname(file), `.${meta.key}.json.${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    await writeFile(tmp, `${JSON.stringify(meta, null, 2)}\n`);
+    await rename(tmp, file);
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
+
+/** The keys of every meta file in the library, sorted. */
+export async function listMetaKeys(libraryDir: string): Promise<string[]> {
+  const names = await readdir(libraryPaths(libraryDir).metaDir).catch(() => [] as string[]);
+  return names
+    .filter((n) => n.endsWith('.json'))
+    .map((n) => n.slice(0, -'.json'.length))
+    .filter(isWorkKey)
+    .sort();
+}
+
+export type Resolution = { kind: 'canonical'; key: string } | { kind: 'alias'; key: string } | { kind: 'unknown' };
+
+/**
+ * Resolves a work key to the key its files are stored under. A key with its
+ * own meta file is canonical. Otherwise it may be listed in some meta file's
+ * `aliases` (an old PKB- key, or a preprint's W-id). The alias map is rebuilt
+ * only when the meta folder changes, which every writeMeta() call guarantees.
+ */
+export class AliasIndex {
+  readonly #libraryDir: string;
+  #aliases = new Map<string, string>();
+  #builtAt = -1;
+  /** Problems found while building: unreadable meta files and clashing aliases. */
+  problems: string[] = [];
+
+  constructor(libraryDir: string) {
+    this.#libraryDir = libraryDir;
+  }
+
+  async resolve(key: string): Promise<Resolution> {
+    if (!isWorkKey(key)) return { kind: 'unknown' };
+    const metaFile = libraryPaths(this.#libraryDir).meta(key);
+    if (await stat(metaFile).then((s) => s.isFile(), () => false)) return { kind: 'canonical', key };
+    await this.#refresh();
+    const target = this.#aliases.get(key);
+    return target ? { kind: 'alias', key: target } : { kind: 'unknown' };
+  }
+
+  async #refresh(): Promise<void> {
+    const metaDir = libraryPaths(this.#libraryDir).metaDir;
+    const mtime = await stat(metaDir).then((s) => s.mtimeMs, () => 0);
+    if (mtime === this.#builtAt) return;
+
+    const aliases = new Map<string, string>();
+    const problems: string[] = [];
+    const keys = await listMetaKeys(this.#libraryDir);
+    const canonical = new Set(keys);
+    for (const key of keys) {
+      let meta: WorkMeta;
+      try {
+        meta = await readMeta(this.#libraryDir, key);
+      } catch (err) {
+        problems.push(`${key}: ${(err as Error).message}`);
+        continue;
+      }
+      for (const alias of meta.aliases ?? []) {
+        if (canonical.has(alias)) problems.push(`${key}: alias ${alias} is also a work key of its own`);
+        else if (aliases.has(alias)) problems.push(`${key}: alias ${alias} is already an alias of ${aliases.get(alias)}`);
+        else aliases.set(alias, key);
+      }
+    }
+    this.#aliases = aliases;
+    this.problems = problems;
+    this.#builtAt = mtime;
+  }
+}
