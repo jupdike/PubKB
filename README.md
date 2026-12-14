@@ -11,8 +11,8 @@ identifying the paper, fetching open metadata, extracting the text and abstract,
 filing the PDF, and adding the thought and its links. You do the vetting: you
 choose every paper and download it yourself.
 
-> **Status:** phases 0–1 done (config, library folders, `pubkb doctor`,
-> `pubkb serve`). See [PLAN.md](PLAN.md).
+> **Status:** phases 0–2 done (config, library folders, `pubkb doctor`,
+> `pubkb serve`, the OpenAlex client and its cache). See [PLAN.md](PLAN.md).
 
 ## The three parts
 

@@ -14,7 +14,7 @@ Each phase ends with something that works on its own.
    API can be reached and the brain opened.
 1. ✅ **Library server.** `pubkb serve` serves `/w/<key>`, `/w/<key>/pdf`,
    `/abstract` and `/text`, plus alias redirects. It needs no brain yet.
-2. **OpenAlex client.** Lookups by W-id, DOI, arXiv ID, title search, ORCID and
+2. ✅ **OpenAlex client.** Lookups by W-id, DOI, arXiv ID, title search, ORCID and
    source (venue) ID; finding the published version of a preprint;
    batched fetches of referenced works; an on-disk cache; rate limiting. Check
    the endpoints against the current OpenAlex docs.

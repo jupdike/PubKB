@@ -1,9 +1,8 @@
 // Meta files (data/meta/<key>.json), work keys and alias resolution.
 // The schema is in docs/DATA-MODEL.md.
 
-import { randomBytes } from 'node:crypto';
-import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { writeJsonAtomic } from './fsutil.ts';
 import { libraryPaths } from './library.ts';
 
 export interface WorkMeta {
@@ -48,14 +47,7 @@ export async function readMeta(libraryDir: string, key: string): Promise<WorkMet
  */
 export async function writeMeta(libraryDir: string, meta: WorkMeta): Promise<void> {
   if (!isWorkKey(meta.key)) throw new Error(`Not a work key: ${meta.key}`);
-  const file = libraryPaths(libraryDir).meta(meta.key);
-  const tmp = path.join(path.dirname(file), `.${meta.key}.json.${randomBytes(4).toString('hex')}.tmp`);
-  try {
-    await writeFile(tmp, `${JSON.stringify(meta, null, 2)}\n`);
-    await rename(tmp, file);
-  } finally {
-    await rm(tmp, { force: true });
-  }
+  await writeJsonAtomic(libraryPaths(libraryDir).meta(meta.key), meta);
 }
 
 /** The keys of every meta file in the library, sorted. */

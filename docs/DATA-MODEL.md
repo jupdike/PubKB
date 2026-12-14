@@ -22,6 +22,15 @@ is known so far, its W-id is the key until the published version turns up. At
 that point the files are renamed and the preprint's W-id becomes an alias, just
 as with a `PKB-` key.
 
+OpenAlex usually merges a preprint into its published work as one record (the
+arXiv copy is then one of its locations), and nothing more is needed. Only when
+the record found is `type: "preprint"` with no published location outside a
+repository does pubkb look for a separate published version. It runs one title
+search, which is cached. A candidate counts only if its normalized title is
+identical, it shares an author, and it isn't a preprint itself. One candidate:
+it becomes the key and the preprint's W-id an alias. Several (a conference and a
+journal version, say): the human chooses. None: the preprint keeps the key.
+
 When looking up a paper, identifiers are tried in this order: OpenAlex W-id →
 DOI → arXiv ID (without its version number) → normalized title plus year (only
 as a fallback, and the human must confirm the match).
@@ -37,18 +46,32 @@ library/
     ├── text/<key>.txt   pdftotext -layout output
     ├── abstract/<key>.md
     ├── meta/<key>.json  source of truth for this work (below)
-    └── cache/openalex/  raw API responses, keyed by request
+    └── cache/openalex/  raw API responses (below)
 ```
+
+### `cache/openalex/`
+
+Every OpenAlex lookup reads this cache first. Nothing in it expires; a lookup
+can ask to refresh. Requests never contain the API key, which goes in a header.
+
+| Path | Holds |
+|---|---|
+| `works/W….json`, `authors/A….json`, `sources/S….json` | One entity as the API returned it, with the request and when it was fetched |
+| `ids/<kind>/<id>.json` | Which entity a DOI, arXiv ID, ORCID or merged OpenAlex ID names. A work's own DOI, its locations' DOIs and its arXiv ID are all indexed, so looking up a work by W-id also answers later lookups by any of those. |
+| `queries/<hash>.json` | Title searches, keyed by request (path and query) |
+
+A list result whose author list was cut short (`is_authors_truncated`) never
+replaces a full record.
 
 ### `meta/<key>.json`
 
 ```json
 {
-  "key": "W2741809807",
+  "key": "W2626778328",
   "aliases": [],
   "status": "verified",
   "version": "preprint",
-  "ids": { "openalex": "W2741809807", "doi": "10.48550/arXiv.1706.03762", "arxiv": "1706.03762" },
+  "ids": { "openalex": "W2626778328", "doi": "10.48550/arXiv.1706.03762", "arxiv": "1706.03762" },
   "title": "…",
   "year": 2017,
   "years": { "arxiv": 2017, "published": 2017 },
@@ -57,9 +80,9 @@ library/
   ],
   "venue": { "openalex": "S…", "name": "…", "type": "conference" },
   "references": ["W…", "W…"],
-  "pdf": { "file": "pdf/W2741809807.pdf", "sha256": "…", "source": "https://…", "addedAt": "…", "pages": 15 },
-  "text": { "file": "text/W2741809807.txt", "status": "ok", "tool": "pdftotext -layout", "poppler": "26.04.0" },
-  "abstract": { "file": "abstract/W2741809807.md", "source": "arxiv", "public": true },
+  "pdf": { "file": "pdf/W2626778328.pdf", "sha256": "…", "source": "https://…", "addedAt": "…", "pages": 15 },
+  "text": { "file": "text/W2626778328.txt", "status": "ok", "tool": "pdftotext -layout", "poppler": "26.04.0" },
+  "abstract": { "file": "abstract/W2626778328.md", "source": "arxiv", "public": true },
   "brain": { "thoughtId": "…" },
   "discrepancies": ["arXiv v1 2017-06; NeurIPS proceedings 2017-12"]
 }
@@ -138,11 +161,11 @@ representation is to be checked against the TheBrain API docs
 
 ````markdown
 ```pubkb
-key: W2741809807
+key: W2626778328
 status: verified
 doi: 10.48550/arXiv.1706.03762
 arxiv: 1706.03762
-openalex: W2741809807
+openalex: W2626778328
 authors: A… (1), A… (2)
 ```
 

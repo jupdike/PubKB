@@ -57,9 +57,11 @@ All of these share `src/core/`.
 8. **Notes have two owners.** pubkb owns the `pubkb` block at the top of a
    thought's note and may rewrite it. Everything below the separator belongs to
    the human or Cerebro, and pubkb never overwrites it. See DATA-MODEL.md.
-9. **Respect rate limits.** OpenAlex: always send the API key and read
-   `data/cache/openalex/` before calling the API. arXiv: at most one request
-   every 3 seconds, on a single connection.
+9. **Respect rate limits.** OpenAlex: always send the API key (in the
+   `Authorization` header, never the URL; no `mailto`) and read
+   `data/cache/openalex/` before calling the API. Prefer singleton lookups
+   (free) and filters to search, which costs ten times a filter. arXiv: at most
+   one request every 3 seconds, on a single connection.
 10. **No destructive brain operations** (deleting thoughts or links) from MCP
     tools. The human does those in TheBrain.
 
