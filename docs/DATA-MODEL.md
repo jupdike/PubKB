@@ -190,8 +190,12 @@ Each is looked up in OpenAlex, which is free. The first one whose work's title
 is printed on page 1 wins. For an arXiv stamp, arXiv's own title also counts,
 because a published title can differ from the preprint's. If none of them
 matches, ingest runs one title search ($0.001). It searches for the PDF's Title
-field, or else the first title-like line of page 1, and accepts the result only
-if exactly one result's full title is on page 1. One exception: a preprint
+field, or else the first title-like line of page 1 (with any following lines
+that start in lower case, for a title broken across lines), and accepts the
+result only if exactly one result's full title is on page 1. Letter-spaced
+words ("P r o g r a m m i n g", common in OCR'd scans) are closed up before
+either step. When some results' titles are the searched title itself, only
+those count: a title merely quoted in the page's text doesn't. One exception: a preprint
 record and its published record that share an author count as one work. Then
 `findPublishedVersion` applies the version policy above.
 

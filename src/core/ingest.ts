@@ -342,9 +342,12 @@ async function identify(
   const guess = guessTitle(pdf.readingPage1, pdf.meta);
   if (!guess) return { reason: 'No identifier on pages 1–2 matched, and no title could be read from page 1.', candidates: tried };
   const results = await openalex.searchWorksByTitle(guess, { limit: 10 });
-  const matches = uniqueWorks(
+  const onPage = uniqueWorks(
     results.filter((w) => normalizeTitle(titleOf(w)).split(' ').length >= 3 && titleOnPage(titleOf(w), pdf.page1) === 'exact'),
   );
+  // A title that is the guess beats one that only appears somewhere on the page (quoted in the text, say).
+  const isGuess = onPage.filter((w) => normalizeTitle(titleOf(w)) === normalizeTitle(guess));
+  const matches = isGuess.length ? isGuess : onPage;
   const by = `title search ("${guess}")`;
   const notes = ['Identified by title alone: no identifier on pages 1–2 matched.'];
   if (matches.length === 1) return { work: matches[0]!, by, notes, extraAliases: [] };

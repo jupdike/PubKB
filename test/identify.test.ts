@@ -6,6 +6,7 @@ import {
   doisIn,
   findIdentifiers,
   guessTitle,
+  joinSpacedLetters,
   metadataDois,
   splitPages,
   textUsable,
@@ -80,6 +81,18 @@ test('guessTitle uses a plausible Title field, else the first title-like line', 
   const page = 'arXiv:2101.00001v1 [cs.LG]\nJournal of Things, vol. 3\nA Synthetic Study of Graphs\nAda Lovelace';
   assert.equal(guessTitle(page, { info: { Title: 'paper.dvi' } }), 'A Synthetic Study of Graphs');
   assert.equal(guessTitle(page, { info: { Title: 'Microsoft Word - draft3.docx' } }), 'A Synthetic Study of Graphs');
+});
+
+test('joinSpacedLetters closes up letter-spaced words only', () => {
+  assert.equal(joinSpacedLetters('Imaginary G r a p h s of Things'), 'Imaginary Graphs of Things');
+  assert.equal(joinSpacedLetters('a b and x y z'), 'a b and x y z');
+});
+
+test('guessTitle and titleOnPage read a letter-spaced title broken across lines', () => {
+  // As OCR gives a scanned page: a spaced-out word, the title's second line in lower case.
+  const page = 'Imaginary G r a p h s\nof the Second Kind\nA D A L O V E L A C E\n\n[An editorial note on 1hese graphs.]';
+  assert.equal(guessTitle(page), 'Imaginary Graphs of the Second Kind');
+  assert.equal(titleOnPage('Imaginary graphs of the second kind', page), 'exact');
 });
 
 test('clipAbstract takes the block between Abstract and the first heading', () => {

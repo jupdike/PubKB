@@ -122,8 +122,8 @@ export function metadataDois(meta?: PdfInfo): string[] {
 export function titleOnPage(title: string, page: string): 'exact' | 'words' | false {
   const t = normalizeTitle(title);
   if (!t) return false;
-  // Rejoin words hyphenated across lines before comparing.
-  const p = normalizeTitle(page.replace(/(\p{L})-\n\s*(\p{L})/gu, '$1$2'));
+  // Rejoin words hyphenated across lines, and letter-spaced words, before comparing.
+  const p = normalizeTitle(joinSpacedLetters(page.replace(/(\p{L})-\n\s*(\p{L})/gu, '$1$2')));
   if (` ${p} `.includes(` ${t} `)) return 'exact';
   const words = t.split(' ').filter((w) => w.length >= 3);
   if (words.length < 4) return false;
@@ -132,22 +132,37 @@ export function titleOnPage(title: string, page: string): 'exact' | 'words' | fa
   return present / words.length >= 0.85 ? 'words' : false;
 }
 
+/**
+ * Closes up letter-spaced words, as typeset or OCR'd headings have them:
+ * "P r o g r a m m i n g" becomes "Programming". Only runs of four or more
+ * single letters, so ordinary text such as "a b" is left alone.
+ */
+export function joinSpacedLetters(text: string): string {
+  return text.replace(/(?<![\p{L}\p{N}])\p{L}(?: \p{L}){3,}(?![\p{L}\p{N}])/gu, (run) => run.replace(/ /g, ''));
+}
+
 const NOT_A_TITLE = /^(untitled|microsoft (word|powerpoint)|title)\b|\.(dvi|tex|docx?|pdf|ps|indd)$|^[\w.-]+$/i;
+const NOT_A_TITLE_LINE = /arxiv:|doi|https?:|www\.|@|©|\(c\)|copyright|journal|proceedings|vol\.|volume|issn|preprint|submitted|accepted/i;
 
 /**
  * A title to search for when no identifier matched: the PDF's Title field if
  * it looks like one, otherwise the first line of page 1 that looks like a
- * title (several words, no stamp, DOI, URL, e-mail or copyright line).
+ * title (several words, no stamp, DOI, URL, e-mail or copyright line). A title
+ * broken across lines continues on lines that start in lower case ("Computer
+ * Programming / as an Art").
  */
 export function guessTitle(page1: string, meta?: PdfInfo): string | undefined {
   const fromMeta = meta?.info.Title?.trim();
   if (fromMeta && !NOT_A_TITLE.test(fromMeta) && fromMeta.split(/\s+/).length >= 3 && fromMeta.length <= 300) return fromMeta;
-  for (const raw of page1.split('\n')) {
-    const line = raw.replace(/\s+/g, ' ').trim();
-    if (!line) continue;
-    if (/arxiv:|doi|https?:|www\.|@|©|\(c\)|copyright|journal|proceedings|vol\.|volume|issn|preprint|submitted|accepted/i.test(line)) continue;
-    if (line.split(' ').length < 3 || line.length > 300) continue;
+  const lines = page1.split('\n').map((raw) => joinSpacedLetters(raw.replace(/\s+/g, ' ').trim()));
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i]!;
+    if (!line || NOT_A_TITLE_LINE.test(line)) continue;
     if (!/\p{Lu}/u.test(line[0]!) && !/^\d/.test(line)) continue;
+    for (let j = i + 1; j < Math.min(lines.length, i + 3) && /^\p{Ll}/u.test(lines[j]!) && !NOT_A_TITLE_LINE.test(lines[j]!); j++) {
+      line = `${line} ${lines[j]}`;
+    }
+    if (line.split(' ').length < 3 || line.length > 300) continue;
     return line;
   }
   return undefined;
