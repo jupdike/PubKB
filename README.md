@@ -140,7 +140,8 @@ the meta file, and moves the PDF to `data/pdf/<key>.pdf`. Each file gets one
 result:
 
 - `added`: filed in the library.
-- `replaced`: the published version replaced a preprint already filed.
+- `replaced`: the published version replaced a preprint, or a PDF of unknown
+  version such as an extended abstract, already filed.
 - `upgraded`: filed in the library, and a stub the brain already had for the
   paper (from `pubkb_add`) became Verified.
 - `exists`: the same PDF is already in the library, so nothing changed.

@@ -209,12 +209,15 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
   let previous: WorkMeta | undefined;
   if (resolved.kind !== 'unknown') {
     previous = await readMeta(ctx.libraryDir, resolved.key);
-    const upgrade = previous.version === 'preprint' && pdfVersion === 'published';
+    // A PDF of unknown version (an extended abstract, a draft) is no better
+    // than a preprint, so the published version replaces it too.
+    const upgrade = previous.version !== 'published' && pdfVersion === 'published';
     if (!upgrade || resolved.key !== key) {
       return toReview(file, ctx, sha256, meta, ids, {
         reason:
           `The library already has a PDF of this work (${resolved.key}, ${previous.version ?? 'version unknown'}); ` +
-          `this one is ${pdfVersion ?? 'of unknown version'} (${versionFrom}). Only a published version replaces a preprint.`,
+          `this one is ${pdfVersion ?? 'of unknown version'} (${versionFrom}). ` +
+          `Only a published version replaces a preprint or a PDF of unknown version.`,
         candidates: [],
       }, resolved.key);
     }
@@ -682,8 +685,8 @@ async function placePdf(src: string, dest: string, sha256: string, opts: { repla
 }
 
 /**
- * Before a published version replaces a preprint, keeps the preprint's PDF in
- * ingest/review/ with a note. Skipped when data/pdf/<key>.pdf already holds
+ * Before a published version replaces a preprint (or a PDF of unknown
+ * version), keeps the old PDF in ingest/review/ with a note. Skipped when data/pdf/<key>.pdf already holds
  * the new PDF (a replace that crashed before its meta file was written).
  */
 async function keepReplacedPdf(libraryDir: string, key: string, previous: WorkMeta, newSha: string, now: Date): Promise<string | undefined> {

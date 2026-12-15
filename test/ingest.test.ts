@@ -334,6 +334,32 @@ test('a published version replaces a preprint of the same work; another preprint
   }
 });
 
+test('a published version replaces a PDF of unknown version (an extended abstract found by title)', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY]));
+  try {
+    const short = makePdf({ pages: [['Edges We Never Drew', 'Ada Lovelace and Alan Turing', 'Abstract', 'An extended abstract.', '1 Introduction', ...body(4)]] });
+    await h.drop('extended-abstract.pdf', short);
+    const first = one(await h.run(), 'added');
+    assert.equal(first.key, 'W200');
+    assert.equal(first.version, undefined);
+
+    await h.drop('published.pdf', journalPdf('10.5555/jsr.2021.42', 'Edges We Never Drew'));
+    const r = one(await h.run(), 'replaced');
+    assert.equal(r.key, 'W200');
+    assert.equal(r.version, 'published');
+    assert.equal(r.previous?.version, undefined);
+    assert.match(r.previous?.keptAs ?? '', /^ingest\/review\/W200-previous-[0-9a-f]{8}\.pdf$/);
+    assert.deepEqual(await readFile(path.join(h.lib, r.previous!.keptAs)), short);
+    const note = await readFile(path.join(h.lib, r.previous!.keptAs.replace(/\.pdf$/, '.md')), 'utf8');
+    assert.match(note, /^# Replaced: W200 \(version unknown\)/);
+    const after = await readMeta(h.lib, 'W200');
+    assert.equal(after.version, 'published');
+    assert.equal(after.pdf?.source, 'file:published.pdf');
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('no identifier: one clear title-search match is accepted', { skip }, async () => {
   const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY, BY_TITLE]));
   try {

@@ -81,7 +81,7 @@ quick calls can't both make a thought.
 
 | Tool | Args | Does |
 |---|---|---|
-| `pubkb_ingest` | `path?` (file or folder; default: the inbox; a relative path is taken from the library folder), `id?` (the work, for a PDF in review) | Full pipeline, the brain included. Returns one result per file: `added`, `replaced` (published PDF replaced a preprint), `upgraded` (a Resolved stub became Verified), `exists`, `review` or `error`; the first four also say what was written to the brain, or why it couldn't be. See DATA-MODEL.md, "Ingest" |
+| `pubkb_ingest` | `path?` (file or folder; default: the inbox; a relative path is taken from the library folder), `id?` (the work, for a PDF in review) | Full pipeline, the brain included. Returns one result per file: `added`, `replaced` (published PDF replaced a preprint or a PDF of unknown version), `upgraded` (a Resolved stub became Verified), `exists`, `review` or `error`; the first four also say what was written to the brain, or why it couldn't be. See DATA-MODEL.md, "Ingest" |
 | `pubkb_add` | `identifier` (DOI, arXiv ID, W-id, or title) | Creates a Resolved stub (DATA-MODEL.md, "Stubs") and returns `openAccess`: where open-access copies are, best first. pubkb never downloads them. Result `created`, or `exists` (with the thought, and `key` if the library has it) when a thought or meta file already has the work. A title search ($0.001) returns `candidates` and creates nothing until one is chosen; so does a preprint with several published versions |
 | `pubkb_expand_references` | `work` | Phase 6. Adds the work's references as parents, creating stubs as needed |
 | `pubkb_expand_cited_by` | `work`, `limit` (required) | Phase 6. Adds citing works as children |

@@ -165,7 +165,7 @@ inbox (not its `review/` folder). Each PDF gets one result:
 | Result | Meaning |
 |---|---|
 | `added` | Filed under its key, with meta, text and abstract. |
-| `replaced` | The published version replaced a preprint already in the library. The preprint's PDF is kept in `ingest/review/<key>-preprint-<sha8>.pdf` with a note. |
+| `replaced` | The published version replaced a preprint, or a PDF of unknown version (an extended abstract, say), already in the library. The old PDF is kept in `ingest/review/<key>-<version>-<sha8>.pdf` (`previous` when its version is unknown) with a note. |
 | `exists` | A meta file already records this SHA-256. The library is unchanged, and the file stays where it was. |
 | `review` | Moved to `ingest/review/` with a `.md` note giving the reason, the identifiers found and the candidates. Nothing in `data/` changed. |
 | `error` | Not a PDF, an API failure, and so on. Nothing moved. |
