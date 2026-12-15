@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { ArxivClient } from '../src/core/arxiv.ts';
-import { buildMeta, type IngestContext, type IngestResult, ingest } from '../src/core/ingest.ts';
+import { buildMeta, type IngestContext, type IngestOptions, type IngestResult, ingest } from '../src/core/ingest.ts';
+import { fileAsReprint } from '../src/core/reprint.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
-import { readMeta } from '../src/core/meta.ts';
+import { AliasIndex, readMeta } from '../src/core/meta.ts';
 import { OpenAlexClient, type Work } from '../src/core/openalex.ts';
 import { popplerVersion } from '../src/core/pdftotext.ts';
 import { makePdf } from '../src/core/synthetic-pdf.ts';
@@ -89,6 +90,37 @@ const BY_TITLE: Work = {
   primary_location: { source: JOURNAL, is_published: true },
 };
 
+/** A 1974 journal article, and its reprint as an anthology chapter (two OpenAlex records). */
+const REPRINT_TITLE = 'Drawing Imaginary Graphs as a Craft';
+const ANTHOLOGY = { id: 'https://openalex.org/S2002', display_name: 'Imaginary Anthology', type: 'ebook platform' };
+const ORIGINAL: Work = {
+  id: 'https://openalex.org/W700',
+  doi: 'https://doi.org/10.5555/jsr.1974.3',
+  title: REPRINT_TITLE,
+  publication_year: 1974,
+  publication_date: '1974-12-01',
+  type: 'article',
+  authorships,
+  primary_location: { source: JOURNAL, is_published: true, version: 'publishedVersion' },
+  locations: [{ source: JOURNAL, is_published: true, version: 'publishedVersion' }],
+  referenced_works: ['https://openalex.org/W9'],
+};
+const REPRINT: Work = {
+  id: 'https://openalex.org/W701',
+  doi: 'https://doi.org/10.5555/anth.7',
+  title: REPRINT_TITLE,
+  publication_year: 2007,
+  publication_date: '2007-01-01',
+  type: 'book-chapter',
+  authorships,
+  primary_location: { source: ANTHOLOGY, is_published: true, version: 'publishedVersion' },
+  locations: [{ source: ANTHOLOGY, is_published: true, version: 'publishedVersion' }],
+  referenced_works: ['https://openalex.org/W9'],
+};
+/** A scanned reprint's page 1, as OCR gives it: no identifiers, the title letter-spaced. */
+const reprintPdf = () =>
+  makePdf({ pages: [['Drawing Imaginary G r a p h s', 'as a Craft', 'A D A L O V E L A C E', ...body(6)], ['33', ...body(4)]] });
+
 const body = (lines: number) => Array.from({ length: lines }, (_, i) => `Body line ${i + 1}: graphs are everywhere except in this test.`);
 
 function arxivPdf(id: string, title: string, version = 2): Buffer {
@@ -139,7 +171,7 @@ interface Harness {
   arxivCalls: { url: string }[];
   /** Puts a PDF in the inbox. */
   drop: (name: string, pdf: Buffer) => Promise<string>;
-  run: (target?: string, opts?: { id?: string }) => Promise<IngestResult[]>;
+  run: (target?: string, opts?: IngestOptions) => Promise<IngestResult[]>;
   cleanup: () => Promise<void>;
 }
 
@@ -150,7 +182,7 @@ async function harness(searchResults: (filter: string) => Work[] = () => []): Pr
   await ensureLibraryDirs(lib);
   const paths = libraryPaths(lib);
 
-  const works = [PREPRINT, MERGED, JOURNAL_ONLY, BY_TITLE];
+  const works = [PREPRINT, MERGED, JOURNAL_ONLY, BY_TITLE, ORIGINAL, REPRINT];
   const openalexFetch = fakeFetch((url) => {
     const p = decodeURIComponent(url.pathname);
     if (p === '/works') return json(200, { meta: { count: 0 }, results: searchResults(url.searchParams.get('filter') ?? '') });
@@ -564,6 +596,105 @@ test('with a brain: ingest writes the thought; a replacement swaps the Version t
     const failed = one(await h.run(), 'added');
     assert.deepEqual(failed.brain, { error: 'TheBrain said no' });
     assert.ok(existsSync(path.join(h.lib, 'data', 'meta', 'W200.json')));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('--reprint-of: the PDF is filed under the original, its own record an alias; Reprint tag, earliest year', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('title.search') ? [ORIGINAL, REPRINT] : []));
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+
+    // Two records with the scan's title: the human must choose.
+    const file = await h.drop('scan.pdf', reprintPdf());
+    const r = one(await h.run(), 'review');
+    assert.deepEqual(r.candidates.map((c) => c.key), ['W700', 'W701']);
+
+    // Refusals change nothing: the PDF's own record, or a preprint, as the original.
+    const inReview = path.join(h.lib, r.movedTo);
+    assert.match(one(await h.run(inReview, { id: 'W701', reprintOf: 'W701' }), 'error').message, /own record/);
+    assert.match(one(await h.run(inReview, { id: 'W701', reprintOf: 'W100' }), 'error').message, /W100 is a preprint/);
+    assert.deepEqual(await readdir(h.paths.metaDir), []);
+
+    const added = one(await h.run(inReview, { id: 'W701', reprintOf: '10.5555/jsr.1974.3' }), 'added');
+    assert.equal(added.key, 'W700');
+    assert.equal(added.version, 'reprint');
+    assert.deepEqual(added.aliases, ['W701']);
+    assert.ok(!existsSync(file) && !existsSync(inReview));
+    const meta = await readMeta(h.lib, 'W700');
+    assert.deepEqual(meta.ids, { openalex: 'W700', doi: '10.5555/jsr.1974.3' });
+    assert.deepEqual(meta.reprint, { openalex: 'W701', doi: '10.5555/anth.7', year: 2007, venue: 'Imaginary Anthology' });
+    assert.equal(meta.year, 1974);
+    assert.deepEqual(meta.years, { published: 1974, reprint: 2007 });
+    assert.equal(meta.venue?.name, 'Journal of Synthetic Results');
+    assert.match(meta.versionFrom!, /reprint of W700: the PDF is W701 \(Imaginary Anthology 2007\)/);
+    assert.ok(meta.discrepancies?.includes('published 1974-12-01 (Journal of Synthetic Results); reprint 2007-01-01 (Imaginary Anthology)'));
+    assert.deepEqual(await new AliasIndex(h.lib).resolve('W701'), { kind: 'alias', key: 'W700' });
+
+    assert.ok(added.brain && !('error' in added.brain));
+    const id = added.brain.thoughtId;
+    assert.deepEqual(brain.tagsOf(id), ['1974', 'Reprint', 'Verified']);
+    assert.ok(brain.urlsOf(id).includes('DOI (reprint) https://doi.org/10.5555/anth.7'));
+    assert.match(brain.notes.get(id)!, /version: reprint\n[\s\S]*reprint: W701, doi:10\.5555\/anth\.7/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb reprint: a filed work moves to the original key; old URLs stay; a crash mid-way is finished; refusals change nothing', { skip }, async () => {
+  const h = await harness();
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+    await h.drop('scan.pdf', reprintPdf());
+    const first = one(await h.run(path.join(h.paths.ingest, 'scan.pdf'), { id: 'W701' }), 'added');
+    assert.ok(first.brain && !('error' in first.brain));
+    const id = first.brain.thoughtId;
+    assert.deepEqual(brain.tagsOf(id), ['2007', 'Verified']);
+    const before = await readMeta(h.lib, 'W701');
+
+    // The original as its own work: refused.
+    await assert.rejects(fileAsReprint(h.ctx, 'W701', 'W701'), /own record/);
+
+    const r = await fileAsReprint(h.ctx, '10.5555/anth.7', 'W700');
+    assert.equal(r.result, 'refiled');
+    assert.ok(r.result === 'refiled' && r.from === 'W701' && r.key === 'W700' && r.year === 1974);
+    for (const f of ['pdf/W701.pdf', 'text/W701.txt', 'meta/W701.json']) assert.ok(!existsSync(path.join(h.lib, 'data', f)), f);
+    const meta = await readMeta(h.lib, 'W700');
+    assert.deepEqual(meta.aliases, ['W701']);
+    assert.equal(meta.version, 'reprint');
+    assert.equal(meta.pdf?.sha256, before.pdf?.sha256);
+    assert.equal(meta.pdf?.addedAt, before.pdf?.addedAt);
+    assert.equal(meta.pdf?.file, 'pdf/W700.pdf');
+    assert.equal(meta.brain?.thoughtId, id);
+    assert.ok(existsSync(path.join(h.lib, 'data', 'pdf', 'W700.pdf')));
+
+    // Same thought: Reprint and 1974 go on (pubkb never removes a Year tag), and the local URLs under
+    // W701 still work through the redirect, so none is added twice.
+    assert.ok(r.brain && !('error' in r.brain) && r.brain.thoughtId === id);
+    assert.deepEqual(brain.tagsOf(id), ['1974', '2007', 'Reprint', 'Verified']);
+    const urls = brain.urlsOf(id);
+    assert.deepEqual(urls.filter((u) => u.startsWith('PDF (local)')), ['PDF (local) http://localhost:8780/w/W701/pdf']);
+    assert.ok(urls.includes('DOI https://doi.org/10.5555/jsr.1974.3') && urls.includes('DOI https://doi.org/10.5555/anth.7'));
+    assert.ok(!urls.some((u) => u.startsWith('DOI (reprint)')), 'the reprint DOI was already attached');
+
+    // Again: nothing changes.
+    const again = await fileAsReprint(h.ctx, 'W701', 'W700');
+    assert.equal(again.result, 'unchanged');
+
+    // A crash after the commit point left the old meta and PDF: the next run finishes the job.
+    await writeFile(path.join(h.lib, 'data', 'meta', 'W701.json'), JSON.stringify(before));
+    await copyFile(path.join(h.lib, 'data', 'pdf', 'W700.pdf'), path.join(h.lib, 'data', 'pdf', 'W701.pdf'));
+    assert.equal((await fileAsReprint(h.ctx, 'W701', 'W700')).result, 'refiled');
+    assert.ok(!existsSync(path.join(h.lib, 'data', 'meta', 'W701.json')) && !existsSync(path.join(h.lib, 'data', 'pdf', 'W701.pdf')));
+
+    // The library already has a PDF of the original: refused, nothing moves.
+    await h.drop('journal.pdf', journalPdf('10.5555/jsr.2021.42', JOURNAL_ONLY.title!));
+    one(await h.run(), 'added');
+    await assert.rejects(fileAsReprint(h.ctx, 'W700', 'W200'), /already has a PDF of W200 \(published\)/);
+    assert.ok(existsSync(path.join(h.lib, 'data', 'meta', 'W700.json')));
   } finally {
     await h.cleanup();
   }

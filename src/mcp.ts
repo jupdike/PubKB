@@ -106,10 +106,24 @@ export const TOOLS: ToolDef[] = [
     description:
       'Identify and file a PDF (or every PDF in a folder; default: the inbox), then write it to the brain. One result per file: added, replaced, ' +
       'upgraded (a stub became Verified), exists, review (the human must choose; see its note) or error. A relative path is taken from the library folder. ' +
-      '`id` names the work (W-id, DOI or arXiv ID) for one PDF that went to review.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' } } },
+      '`id` names the work (W-id, DOI or arXiv ID) for one PDF that went to review. `reprintOf` (the human\'s word only) says the one PDF ' +
+      'reprints that work (an anthology chapter, say): it is filed under the original\'s key, with the Reprint tag.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' }, reprintOf: { type: 'string' } } },
     readOnly: false,
-    run: (t, a) => t.ingest(a as { path?: string; id?: string }),
+    run: (t, a) => t.ingest(a as { path?: string; id?: string; reprintOf?: string }),
+  },
+  {
+    name: 'pubkb_mark_reprint',
+    description:
+      'Re-file a work already in the library as a reprint of another (the human\'s word only): its files move to the original\'s key, its old key ' +
+      'becomes an alias (old local URLs redirect), and its thought gets the Reprint tag. Refuses if the library already has a PDF of the original.',
+    inputSchema: {
+      type: 'object',
+      properties: { work: WORK, original: { type: 'string', description: 'The work it reprints: W-id, DOI or arXiv ID.' } },
+      required: ['work', 'original'],
+    },
+    readOnly: false,
+    run: (t, a) => t.markReprint(a as { work: string; original: string }),
   },
   {
     name: 'pubkb_add',

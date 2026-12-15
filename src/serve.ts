@@ -154,6 +154,7 @@ async function workPage(libraryDir: string, key: string): Promise<string> {
     ['Key', `<code>${esc(key)}</code>`],
     ['Status', meta.status && esc(meta.status)],
     ['PDF version', meta.version && esc(meta.version)],
+    ['Reprinted in', meta.reprint && reprintCell(meta.reprint)],
     ['DOI', urls.doi && link(urls.doi, meta.ids!.doi!)],
     ['arXiv', urls.arxiv && link(urls.arxiv, meta.ids!.arxiv!)],
     ['OpenAlex', urls.openalex && link(urls.openalex, meta.ids!.openalex!)],
@@ -216,6 +217,13 @@ a { color: #1a5fb4; }
 </style></head>
 <body>${body}<p class="byline"><a href="/">Library</a></p></body></html>
 `;
+}
+
+/** The record a reprint PDF is: venue and year, then its DOI (or W-id) as a link. */
+function reprintCell(r: NonNullable<WorkMeta['reprint']>): string {
+  const where = [r.venue && esc(r.venue), r.year].filter(Boolean).join(' ');
+  const id = r.doi ? link(publicWorkUrls({ doi: r.doi }).doi!, r.doi) : link(publicWorkUrls({ openalex: r.openalex }).openalex!, r.openalex);
+  return [where, id].filter(Boolean).join(' · ');
 }
 
 function link(href: string, text: string): string {

@@ -36,7 +36,7 @@ import {
 } from './identify.ts';
 import { normalizeArxiv, normalizeDoi, normalizeOrcid, normalizeTitle, parseWorkRef } from './ids.ts';
 import { libraryPaths } from './library.ts';
-import { AliasIndex, listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
+import { AliasIndex, listMetaKeys, type PdfVersion, readMeta, type WorkMeta, writeMeta } from './meta.ts';
 import { isPreprintOnly, type OpenAlexClient, sharesAuthor, shortId, type Work } from './openalex.ts';
 import type { SyncResult } from './brain.ts';
 import { extractText, type PdfInfo, pdfInfo, popplerVersion } from './pdftotext.ts';
@@ -58,6 +58,11 @@ export type BrainOutcome = SyncResult | { error: string };
 export interface IngestOptions {
   /** The human's choice of identifier (W-id, DOI or arXiv ID), for a PDF that went to review. */
   id?: string;
+  /**
+   * The human's word that the PDF is a reprint (of the work this names: W-id, DOI or arXiv ID). The work is
+   * filed under the original's key, and the record the PDF was identified as becomes an alias.
+   */
+  reprintOf?: string;
 }
 
 export interface Candidate {
@@ -77,7 +82,7 @@ export type IngestResult =
       file: string;
       key: string;
       title?: string;
-      version?: 'preprint' | 'published';
+      version?: PdfVersion;
       versionFrom: string;
       identifiedBy: string;
       aliases: string[];
@@ -116,6 +121,7 @@ export async function ingest(target: string | undefined, ctx: IngestContext, opt
         .sort()
     : [where];
   if (opts.id && files.length !== 1) throw new Error('--id names one work, so give it one PDF.');
+  if (opts.reprintOf && files.length !== 1) throw new Error('--reprint-of names one original, so give it one PDF.');
   const results: IngestResult[] = [];
   for (const file of files) {
     let r: IngestResult;
@@ -177,31 +183,51 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
   const found = await identify(ctx, { ids, page1, usable, readingPage1: readingPages[0] ?? layoutPages[0] ?? '', meta }, opts);
   if ('reason' in found) return toReview(file, ctx, sha256, meta, ids, found);
 
-  const version = await ctx.openalex.findPublishedVersion(found.work);
-  if (version.kind === 'ambiguous') {
-    return toReview(file, ctx, sha256, meta, ids, {
-      reason: 'OpenAlex has several published versions of this preprint; choose one and ingest again with --id.',
-      candidates: [version.preprint, ...version.candidates].map((w) => candidateOf(w, w === version.preprint ? 'the preprint' : 'a published version')),
-    });
+  // 3a. The key: the published version's W-id (or a preprint's, until there is one), or, for a
+  //     reprint the human named, the original's.
+  let key: string;
+  let keyWork: Work;
+  let preprintWork: Work | undefined;
+  let reprintWork: Work | undefined;
+  let aliases: string[];
+  let pdfVersion: PdfVersion | undefined;
+  let versionFrom: string;
+  if (opts.reprintOf) {
+    const original = await reprintOriginal(ctx.openalex, found.work, opts.reprintOf);
+    key = shortId(original.id);
+    keyWork = original;
+    reprintWork = found.work;
+    aliases = unique([shortId(found.work.id), ...found.extraAliases].filter((a) => a !== key));
+    pdfVersion = 'reprint';
+    versionFrom = reprintFrom(found.work, original);
+  } else {
+    const version = await ctx.openalex.findPublishedVersion(found.work);
+    if (version.kind === 'ambiguous') {
+      return toReview(file, ctx, sha256, meta, ids, {
+        reason: 'OpenAlex has several published versions of this preprint; choose one and ingest again with --id.',
+        candidates: [version.preprint, ...version.candidates].map((w) => candidateOf(w, w === version.preprint ? 'the preprint' : 'a published version')),
+      });
+    }
+    key = version.key;
+    keyWork = version.kind === 'found' ? version.published : version.kind === 'published' ? version.work : version.preprint;
+    preprintWork = version.kind === 'found' || version.kind === 'preprint-only' ? version.preprint : undefined;
+    aliases = unique([...version.aliases, ...found.extraAliases].filter((a) => a !== key));
+    // 4. Which version this PDF is.
+    ({ version: pdfVersion, from: versionFrom } = decideVersion(ids, keyWork));
   }
-  const key = version.key;
-  const keyWork = version.kind === 'found' ? version.published : version.kind === 'published' ? version.work : version.preprint;
-  const preprintWork = version.kind === 'found' || version.kind === 'preprint-only' ? version.preprint : undefined;
-  const aliases = unique([...version.aliases, ...found.extraAliases].filter((a) => a !== key));
-
-  // 4. Which version this PDF is.
   const arxivId =
     (found.matched?.kind === 'arxiv' ? found.matched.id : undefined) ??
     workArxivId(keyWork) ??
     (preprintWork ? workArxivId(preprintWork) : undefined);
-  const { version: pdfVersion, from: versionFrom } = decideVersion(ids, keyWork);
 
   // 5. Does the library already file this work, under this key or another?
   for (const alias of aliases) {
     if ((await new AliasIndex(ctx.libraryDir).resolve(alias)).kind === 'canonical') {
       return toReview(file, ctx, sha256, meta, ids, {
-        reason: `The library files this work under ${alias}, which is now an alias of ${key} (the published version). Renaming a work's files isn't built yet.`,
-        candidates: [candidateOf(keyWork, 'the published version')],
+        reason: reprintWork
+          ? `The library already files ${alias}, the record this PDF is. To file that work as a reprint of ${key}, run \`pubkb reprint ${alias} --of ${key}\`.`
+          : `The library files this work under ${alias}, which is now an alias of ${key} (the published version). Renaming a work's files isn't built yet.`,
+        candidates: [candidateOf(keyWork, reprintWork ? 'the original' : 'the published version')],
       }, alias);
     }
   }
@@ -209,15 +235,15 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
   let previous: WorkMeta | undefined;
   if (resolved.kind !== 'unknown') {
     previous = await readMeta(ctx.libraryDir, resolved.key);
-    // A PDF of unknown version (an extended abstract, a draft) is no better
-    // than a preprint, so the published version replaces it too.
+    // A PDF of unknown version (an extended abstract, a draft) is no better than a preprint, and a
+    // reprint's page numbers aren't the ones people cite, so the published version replaces those too.
     const upgrade = previous.version !== 'published' && pdfVersion === 'published';
     if (!upgrade || resolved.key !== key) {
       return toReview(file, ctx, sha256, meta, ids, {
         reason:
           `The library already has a PDF of this work (${resolved.key}, ${previous.version ?? 'version unknown'}); ` +
           `this one is ${pdfVersion ?? 'of unknown version'} (${versionFrom}). ` +
-          `Only a published version replaces a preprint or a PDF of unknown version.`,
+          `Only a published version replaces a preprint, a reprint or a PDF of unknown version.`,
         candidates: [],
       }, resolved.key);
     }
@@ -246,6 +272,7 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     aliases: unique([...(previous?.aliases ?? []), ...aliases]),
     keyWork,
     preprintWork,
+    reprintWork,
     arxivId,
     arxivEntry,
     pdfVersion,
@@ -395,6 +422,31 @@ export function decideVersion(ids: IdCandidate[], keyWork: Work): { version?: 'p
   return { from: "not determined: page 1 has neither an arXiv stamp nor the published version's DOI" };
 }
 
+/**
+ * The original of a reprint the human named: an OpenAlex work that isn't the reprint's own record and
+ * isn't only a preprint. Throws, changing nothing, otherwise.
+ */
+export async function reprintOriginal(openalex: OpenAlexClient, reprint: Work, ref: string): Promise<Work> {
+  const original = await openalex.getWork(ref);
+  if (!original) throw new Error(`OpenAlex doesn't know ${ref}, the original this is a reprint of.`);
+  if (shortId(original.id) === shortId(reprint.id)) throw new Error(`${ref} is the PDF's own record, so it can't be what the PDF reprints.`);
+  if (isPreprintOnly(original)) throw new Error(`${shortId(original.id)} is a preprint; a reprint reprints a published work.`);
+  return original;
+}
+
+/** The meta file's versionFrom for a reprint. */
+export function reprintFrom(reprint: Work, original: Work): string {
+  const venue = venueOf(reprint)?.name;
+  return `the human named it a reprint of ${shortId(original.id)}: the PDF is ${shortId(reprint.id)}${venue ? ` (${venue}${reprint.publication_year ? ` ${reprint.publication_year}` : ''})` : ''}`;
+}
+
+/** The meta file's `reprint` field: the record the PDF on disk is. */
+function reprintOf(w: Work): NonNullable<WorkMeta['reprint']> {
+  const doi = w.doi ? normalizeDoi(w.doi) : undefined;
+  const venue = venueOf(w)?.name;
+  return { openalex: shortId(w.id), ...(doi ? { doi } : {}), ...(w.publication_year ? { year: w.publication_year } : {}), ...(venue ? { venue } : {}) };
+}
+
 // ---------------------------------------------------------------------------
 // Meta
 
@@ -403,9 +455,11 @@ interface MetaInput {
   aliases: string[];
   keyWork: Work;
   preprintWork?: Work;
+  /** The record the PDF is, when it's a reprint of keyWork. */
+  reprintWork?: Work;
   arxivId?: string;
   arxivEntry?: ArxivEntry;
-  pdfVersion?: 'preprint' | 'published';
+  pdfVersion?: PdfVersion;
   versionFrom: string;
   identifiedBy: string;
   notes: string[];
@@ -422,7 +476,7 @@ export function buildMeta(m: MetaInput): WorkMeta {
   const doi = w.doi ? normalizeDoi(w.doi) : undefined;
 
   // Dates: arXiv v1, a separate preprint record, the published version. The year is the earliest.
-  const dates: { label: string; kind: 'arxiv' | 'preprint' | 'published'; date: string }[] = [];
+  const dates: { label: string; kind: 'arxiv' | 'preprint' | 'published' | 'reprint'; date: string }[] = [];
   if (m.arxivEntry?.published) dates.push({ label: 'arXiv v1', kind: 'arxiv', date: m.arxivEntry.published.slice(0, 10) });
   const preprint = m.preprintWork ?? (isPreprintOnly(w) ? w : undefined);
   if (preprint && !m.arxivEntry?.published) {
@@ -433,6 +487,9 @@ export function buildMeta(m: MetaInput): WorkMeta {
     const d = w.publication_date ?? (w.publication_year ? String(w.publication_year) : undefined);
     if (d) dates.push({ label: 'published', kind: 'published', date: d });
   }
+  const r = m.reprintWork;
+  const reprintDate = r && (r.publication_date ?? (r.publication_year ? String(r.publication_year) : undefined));
+  if (reprintDate) dates.push({ label: 'reprint', kind: 'reprint', date: reprintDate });
   const years: Record<string, number> = {};
   for (const d of dates) years[d.kind] = Number(d.date.slice(0, 4));
   const yearValues = Object.values(years).filter(Number.isFinite);
@@ -442,7 +499,9 @@ export function buildMeta(m: MetaInput): WorkMeta {
   // OpenAlex gives a date it only knows the year of as YYYY-01-01: then compare years alone.
   const yearOnly = dates.some((d) => d.date.length < 7 || (d.kind !== 'arxiv' && d.date.endsWith('-01-01')));
   if (dates.length > 1 && new Set(dates.map((d) => d.date.slice(0, yearOnly ? 4 : 7))).size > 1) {
-    discrepancies.push(dates.map((d) => `${d.label} ${d.date}${d.kind === 'published' && venue?.name ? ` (${venue.name})` : ''}`).join('; '));
+    const where = (d: (typeof dates)[number]) =>
+      d.kind === 'published' && venue?.name ? ` (${venue.name})` : d.kind === 'reprint' && r && venueOf(r)?.name ? ` (${venueOf(r)!.name})` : '';
+    discrepancies.push(dates.map((d) => `${d.label} ${d.date}${where(d)}`).join('; '));
   }
   if (m.arxivEntry && normalizeTitle(m.arxivEntry.title) !== normalizeTitle(titleOf(w))) {
     discrepancies.push(`arXiv's title: "${m.arxivEntry.title}"`);
@@ -457,6 +516,7 @@ export function buildMeta(m: MetaInput): WorkMeta {
     status: 'verified',
     ...(m.pdfVersion ? { version: m.pdfVersion } : {}),
     versionFrom: m.versionFrom,
+    ...(r ? { reprint: reprintOf(r) } : {}),
     identifiedBy: m.identifiedBy,
     ids: { openalex: shortId(w.id), ...(doi ? { doi } : {}), ...(m.arxivId ? { arxiv: m.arxivId } : {}) },
     title: titleOf(w),

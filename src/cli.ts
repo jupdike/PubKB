@@ -10,6 +10,7 @@ import { isUnreachable, unreachableReason } from './core/http.ts';
 import { type BrainOutcome, ingest, type IngestResult } from './core/ingest.ts';
 import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
 import { listMetaKeys, readMeta } from './core/meta.ts';
+import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
 import { type OpenAlexClient, openAlexClient } from './core/openalex.ts';
 import { TheBrainClient } from './core/thebrain.ts';
 import { localWorkUrls } from './core/urls.ts';
@@ -24,11 +25,16 @@ Commands:
                     OpenAlex and TheBrain.
   serve [--quiet]   Serve the library at the local URLs the brain links to.
   init [--json]     Create the thought types and tags in the brain.
-  ingest [path] [--id <ref>] [--no-brain] [--json]
+  ingest [path] [--id <ref>] [--reprint-of <ref>] [--no-brain] [--json]
                     Identify and file a PDF, or every PDF in a folder
                     (default: the inbox), then write it to the brain.
                     --id names the work (W-id, DOI or arXiv ID) for a PDF
-                    that went to ingest/review/.
+                    that went to ingest/review/. --reprint-of says the PDF
+                    reprints that work: it's filed under the original's key.
+  reprint <work> --of <ref> [--no-brain] [--json]
+                    Re-file a work already in the library as a reprint of
+                    another: its files move to the original's key, and its
+                    old key becomes an alias.
   sync [key...] [--json]
                     Write works from the library to the brain (default:
                     all of them). Safe to repeat: unchanged works write nothing.
@@ -56,6 +62,8 @@ async function main(argv: string[]): Promise<number> {
       return service(args);
     case 'ingest':
       return ingestCommand(args);
+    case 'reprint':
+      return reprintCommand(args);
     case 'init':
       return initCommand(args);
     case 'sync':
@@ -106,18 +114,21 @@ async function serve(quiet: boolean): Promise<number> {
 async function ingestCommand(args: string[]): Promise<number> {
   let target: string | undefined;
   let id: string | undefined;
+  let reprintOf: string | undefined;
   let asJson = false;
   let toBrain = true;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--json') asJson = true;
     else if (a === '--no-brain') toBrain = false;
-    else if (a === '--id') {
-      id = args[++i];
-      if (!id) {
-        console.error('--id needs a W-id, DOI or arXiv ID.');
+    else if (a === '--id' || a === '--reprint-of') {
+      const value = args[++i];
+      if (!value) {
+        console.error(`${a} needs a W-id, DOI or arXiv ID.`);
         return 2;
       }
+      if (a === '--id') id = value;
+      else reprintOf = value;
     } else if (a.startsWith('--')) {
       console.error(`Unknown option: ${a}\n\n${USAGE}`);
       return 2;
@@ -141,7 +152,7 @@ async function ingestCommand(args: string[]): Promise<number> {
   if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
   let results: IngestResult[];
   try {
-    results = await ingest(target, { ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id });
+    results = await ingest(target, { ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id, reprintOf });
   } catch (err) {
     console.error((err as Error).message);
     return 1;
@@ -159,6 +170,60 @@ async function ingestCommand(args: string[]): Promise<number> {
     );
   }
   return results.some((r) => r.result === 'error' || (r.result !== 'review' && r.brain && 'error' in r.brain)) ? 1 : 0;
+}
+
+async function reprintCommand(args: string[]): Promise<number> {
+  let work: string | undefined;
+  let of: string | undefined;
+  let asJson = false;
+  let toBrain = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') asJson = true;
+    else if (a === '--no-brain') toBrain = false;
+    else if (a === '--of') of = args[++i];
+    else if (a.startsWith('--')) {
+      console.error(`Unknown option: ${a}\n\n${USAGE}`);
+      return 2;
+    } else if (work === undefined) work = a;
+    else {
+      console.error('Name one work.');
+      return 2;
+    }
+  }
+  if (!work || !of) {
+    console.error(`Name the work and, with --of, the original it reprints.\n\n${USAGE}`);
+    return 2;
+  }
+
+  const config = loadConfig();
+  const paths = libraryPaths(config.libraryDir);
+  const openalex = openAlexClient(config, paths.openalexCache);
+  const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const writer = toBrain ? brainWriter(config, openalex) : undefined;
+  if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
+  let r: ReprintResult;
+  try {
+    r = await fileAsReprint({ ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, work, of);
+  } catch (err) {
+    console.error((err as Error).message);
+    return 1;
+  }
+  if (asJson) console.log(JSON.stringify({ ...r, usage: { openalex: openalex.usage } }, null, 2));
+  else {
+    const lines =
+      r.result === 'refiled'
+        ? [
+            `refiled  ${r.from} → ${r.key}${r.title ? `  "${r.title}"` : ''}`,
+            `version: reprint (${r.versionFrom})`,
+            `year: ${r.year ?? 'unknown'} · aliases: ${r.aliases.join(', ')}`,
+            ...(r.brain ? formatBrain(r.brain) : []),
+            localWorkUrls(config, r.key).page,
+          ]
+        : [`unchanged ${r.key} is already filed as this reprint`, ...(r.brain ? formatBrain(r.brain) : [])];
+    console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
+  }
+  return r.brain && 'error' in r.brain ? 1 : 0;
 }
 
 /** A writer for the configured brain, or the reason there can't be one. */

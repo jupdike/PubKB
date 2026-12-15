@@ -31,6 +31,23 @@ identical, it shares an author, and it isn't a preprint itself. One candidate:
 it becomes the key and the preprint's W-id an alias. Several (a conference and a
 journal version, say): the human chooses. None: the preprint keeps the key.
 
+**Reprints.** A reprint (a paper published again in an anthology, say) is one
+work with its original, too, but OpenAlex keeps the two as separate records and
+nothing links them, so pubkb never decides this on its own: the human says so.
+The key is the original's W-id, and the reprint's W-id goes in `aliases`. The
+meta file's `version` is `reprint`, and its `reprint` field names the record
+the PDF on disk is (its W-id, DOI, year and venue), because its page numbers
+aren't the ones people cite. `ids`, `venue` and the authors are the
+original's; `years` has both dates, so `year` is the original's.
+
+- A new PDF: `pubkb ingest <pdf> --id <the reprint's record> --reprint-of <the original>`.
+- A work already filed under the reprint's W-id: `pubkb reprint <key> --of
+  <the original>` (MCP: `pubkb_mark_reprint`) re-files it. See "Re-filing a
+  reprint" below.
+
+Either refuses, changing nothing, when the original is the PDF's own record or
+only a preprint, or when the library already has a PDF of the original.
+
 When looking up a paper, identifiers are tried in this order: OpenAlex W-id →
 DOI → arXiv ID (without its version number) → title search, only as a
 fallback. Ingest accepts a title-search result only when it's the one result
@@ -91,6 +108,7 @@ and the CLI, say) don't coordinate, so avoid running both ingests together.
   "status": "verified",
   "version": "preprint",
   "versionFrom": "arXiv stamp on page 1 (arXiv:1706.03762v7)",
+  "reprint": { "openalex": "W…", "doi": "…", "year": 2007, "venue": "…" },
   "identifiedBy": "arXiv stamp on page 1 (arXiv:1706.03762)",
   "ids": { "openalex": "W2626778328", "doi": "10.48550/arXiv.1706.03762", "arxiv": "1706.03762" },
   "title": "…",
@@ -120,13 +138,16 @@ Fields worth explaining:
 - `version`: which version the PDF on disk is, read from its first page. An
   arXiv stamp means `preprint`. The published version's DOI on page 1 (or in
   the PDF's metadata) means `published`. If OpenAlex knows only a preprint, the
-  PDF is a `preprint`. Otherwise `version` is left out.
+  PDF is a `preprint`. `reprint` only when the human said so (see
+  "Reprints"). Otherwise `version` is left out.
 - `versionFrom`: how `version` was decided, or why it couldn't be.
+- `reprint`: only when `version` is `reprint`. The record the PDF on disk is;
+  its W-id is also in `aliases`.
 - `identifiedBy`: how ingest identified the PDF. This is the identifier and where
   it was found, `title search ("…")`, or `--id …` when the human chose.
 - `year`: the earliest of `years`. `years` can have `arxiv` (v1's date from
   the arXiv API), `preprint` (a separate preprint record, when there's no arXiv
-  date) and `published`.
+  date), `published` and `reprint`.
 - `pdf.source`: a URL when one is known. A PDF from the inbox, or from a path
   given to `pubkb ingest`, gets `file:` plus its original file name, with no
   folder. Like `pdf.addedAt`, it's personal (PLAN.md, "Library metadata").
@@ -165,7 +186,7 @@ inbox (not its `review/` folder). Each PDF gets one result:
 | Result | Meaning |
 |---|---|
 | `added` | Filed under its key, with meta, text and abstract. |
-| `replaced` | The published version replaced a preprint, or a PDF of unknown version (an extended abstract, say), already in the library. The old PDF is kept in `ingest/review/<key>-<version>-<sha8>.pdf` (`previous` when its version is unknown) with a note. |
+| `replaced` | The published version replaced a preprint, a reprint, or a PDF of unknown version (an extended abstract, say), already in the library. The old PDF is kept in `ingest/review/<key>-<version>-<sha8>.pdf` (`previous` when its version is unknown) with a note. |
 | `exists` | A meta file already records this SHA-256. The library is unchanged, and the file stays where it was. |
 | `review` | Moved to `ingest/review/` with a `.md` note giving the reason, the identifiers found and the candidates. Nothing in `data/` changed. |
 | `error` | Not a PDF, an API failure, and so on. Nothing moved. |
@@ -214,7 +235,8 @@ DOI or arXiv ID>`. The PDF and its note then leave `review/`.
 
 **A second PDF of the same work** (same key, different SHA-256) replaces the
 first only when it's an upgrade: the new PDF is the `published` version and the
-one on disk is a `preprint`. Anything else goes to review.
+one on disk is a `preprint`, a `reprint` or of unknown version. Anything else
+goes to review.
 
 **Order of writes.** The order is chosen so that a crash leaves nothing
 half-done:
@@ -235,6 +257,27 @@ reuses the PDF already in place if its bytes match. A file under the key with
 different bytes and no meta file is never overwritten; ingest reports an
 error. A crash between steps 3 and 4 leaves the PDF in the inbox, and the next
 run reports `exists`.
+
+## Re-filing a reprint
+
+`pubkb reprint <work> --of <original>` and `pubkb_mark_reprint` move a work's
+files from its key (the reprint's W-id) to the original's, and record the old
+key as an alias, which `pubkb serve` redirects. Its brain thought, PDF hash and
+`pdf.addedAt` carry over. The order of writes:
+
+1. Hard-link (or copy, where there are no hard links) the `data/pdf`, `text`
+   and `abstract` files to the new key. Nothing points to them yet.
+2. Write `data/meta/<original>.json`, with the old key among its aliases. This
+   is the commit point.
+3. Remove `data/meta/<old>.json`, then the old files.
+
+A crash between 2 and 3 leaves both meta files; running the command again
+finishes step 3. Then it syncs the thought: `Reprint` and the original's year
+go on, along with the original's DOI and OpenAlex URLs. The Year tag the work
+had stays (pubkb removes only Status and Version tags), and so does a link to
+the reprint's venue: the human takes those off if they want. Local URLs already
+attached under the old key keep working through the redirect, so sync doesn't
+attach them again under the new key.
 
 ## Local URL routes (`pubkb serve`)
 
@@ -277,7 +320,7 @@ pointing its own domain at your machine (DNS rebinding).
 |---|---|---|
 | Status (Publication) | `Verified`, `Resolved`, `Unresolved` | Verified: PDF on disk, matched to OpenAlex/arXiv, SHA-256 recorded. Resolved: has an OpenAlex ID or DOI, no PDF. Unresolved: raw citation string only. |
 | Status (Person / Org) | `Verified` | Person: has a confirmed ORCID. Organization: has a ROR ID. |
-| Version | `Preprint`, `Published` | Which version the on-disk PDF is. The thought itself stands for the work, both versions. |
+| Version | `Preprint`, `Published`, `Reprint` | Which version the on-disk PDF is; one at a time. The thought itself stands for the work, every version. |
 | Venue type (Venue) | `Journal`, `Conference` | From the OpenAlex source type. |
 | Year | `1936`, `2004`, … | The **earliest** public date (preprint, tech report or publication). Other dates go in `discrepancies` and the note. |
 
@@ -321,7 +364,7 @@ Anything below this line belongs to the human (or Cerebro). pubkb never edits it
 ````
 
 The Publication block also has `version`, `aliases`, `year` and `venue` when
-they're known.
+they're known, and `reprint` (the reprint's W-id and DOI) for a reprint.
 
 - **Person:** `orcid`, `openalex` (author ID).
 - **Organization:** `ror`, `openalex` (institution ID).
@@ -341,10 +384,12 @@ Local (work only on the owner's machine): `PDF (local)`, `Abstract (local)`,
 `Text (local)`, all built from the config port.
 
 Public: `DOI` → `https://doi.org/<doi>`, `arXiv` → `https://arxiv.org/abs/<id>`,
-`OpenAlex` → `https://openalex.org/<W-id>`.
+`OpenAlex` → `https://openalex.org/<W-id>`, and for a reprint `DOI (reprint)`
+→ the reprint's DOI (unless that URL is already attached).
 
 Local URLs appear only for files the library has (no `Text (local)` when the
-text is unavailable, say).
+text is unavailable, say). A local URL under one of the work's aliases counts
+as attached, since the server redirects it.
 
 Person, Organization and Venue thoughts carry their identifiers as URL
 attachments too: `ORCID` → `https://orcid.org/<id>`, `ROR` →
@@ -371,7 +416,7 @@ publication, and the `Cites` links to and from other works the brain has.
 
 **Finding thoughts.** By the ID in `brain.thoughtId`, then by an identifier URL
 attached to a thought (TheBrain's `by-location` lookup): the work's OpenAlex
-URL, its aliases', its DOI, its arXiv URL. For a Person, the ORCID URL comes
+URL, its aliases', its DOI, its arXiv URL, a reprint's DOI. For a Person, the ORCID URL comes
 before the OpenAlex author URL; for an Organization, ROR before OpenAlex. Never
 by name (CLAUDE.md, rule 7): two authors with one name and different
 identifiers are two Person thoughts. If two thoughts carry the same identifier,
@@ -386,7 +431,8 @@ the human set (it sets one only on a thought with none), never changes or
 removes a link it didn't make, and never edits a note below the separator.
 The only removals it makes are to change a Status or Version tag, since with
 tags the old one has to come off (CLAUDE.md, rule 10): when the published PDF
-replaces a preprint's, `Preprint` comes off, and when a work moves up to
+replaces a preprint's, `Preprint` comes off (and likewise among `Preprint`,
+`Published` and `Reprint`), and when a work moves up to
 `Verified`, `Resolved` or `Unresolved` comes off. The tags themselves stay.
 Status only moves up on its own: if the thought already has a higher status
 than the meta file, pubkb leaves it and warns.

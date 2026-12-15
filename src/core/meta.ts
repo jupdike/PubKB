@@ -5,13 +5,18 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { writeJsonAtomic } from './fsutil.ts';
 import { libraryPaths } from './library.ts';
 
+/** Which version the PDF on disk is. A reprint is the published text, published again elsewhere. */
+export type PdfVersion = 'preprint' | 'published' | 'reprint';
+
 export interface WorkMeta {
   key: string;
   aliases?: string[];
   status?: 'verified' | 'resolved' | 'unresolved';
-  version?: 'preprint' | 'published';
+  version?: PdfVersion;
   /** How `version` was decided, from the PDF's first page (or why it couldn't be). */
   versionFrom?: string;
+  /** When `version` is `reprint`: the record the PDF on disk is (an anthology chapter, say). Its W-id is also an alias. */
+  reprint?: { openalex: string; doi?: string; year?: number; venue?: string };
   /** How ingest identified the PDF: which identifier, found where, or the title search. */
   identifiedBy?: string;
   ids?: { openalex?: string; doi?: string; arxiv?: string };

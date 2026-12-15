@@ -15,6 +15,7 @@ import type { Config } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle } from './core/ids.ts';
 import { ingest, titleOf, workArxivId } from './core/ingest.ts';
+import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
 import { libraryPaths } from './core/library.ts';
 import type { WorkMeta } from './core/meta.ts';
 import { type OpenAccessLocation, type OpenAlexClient, openAccessLocations, shortId, type Work } from './core/openalex.ts';
@@ -272,7 +273,7 @@ export class PubkbTools {
 
   // ---- Write (one at a time) ----------------------------------------------------
 
-  async ingest(a: { path?: string; id?: string }) {
+  async ingest(a: { path?: string; id?: string; reprintOf?: string }) {
     return this.#serial(() =>
       this.#metered(async () => {
         const lib = this.#ctx.config.libraryDir;
@@ -280,7 +281,7 @@ export class PubkbTools {
         const writer = this.#writerOrReason();
         let results;
         try {
-          results = await ingest(target, { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id: a.id });
+          results = await ingest(target, { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id: a.id, reprintOf: a.reprintOf });
         } catch (err) {
           if (isUnreachable(err)) throw err;
           throw new ToolError((err as Error).message.replace('--id names one work', 'id names one work'));
@@ -288,6 +289,30 @@ export class PubkbTools {
         return {
           results: results.map((r) => ({ ...r, ...('brain' in r && r.brain && 'thoughtId' in r.brain ? { thoughtId: r.brain.thoughtId } : {}) })),
           ...(results.length === 0 ? { note: `No PDFs in ${target ?? 'the inbox'}.` } : {}),
+          ...(typeof writer === 'string' ? { brain: `not written: ${writer}. Run pubkb sync once it's fixed.` } : {}),
+        };
+      }),
+    );
+  }
+
+  async markReprint(a: { work: string; original: string }) {
+    return this.#serial(() =>
+      this.#metered(async () => {
+        const writer = this.#writerOrReason();
+        let r: ReprintResult;
+        try {
+          r = await fileAsReprint(
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            a.work,
+            a.original,
+          );
+        } catch (err) {
+          if (isUnreachable(err)) throw err;
+          throw new ToolError((err as Error).message);
+        }
+        return {
+          ...r,
+          ...(r.brain && 'thoughtId' in r.brain ? { thoughtId: r.brain.thoughtId } : {}),
           ...(typeof writer === 'string' ? { brain: `not written: ${writer}. Run pubkb sync once it's fixed.` } : {}),
         };
       }),

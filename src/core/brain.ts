@@ -27,7 +27,9 @@ import { localWorkUrls, publicWorkUrls } from './urls.ts';
 
 export const TYPES = ['Publication', 'Person', 'Organization', 'Venue'] as const;
 export type TypeName = (typeof TYPES)[number];
-export const BASE_TAGS = ['Verified', 'Resolved', 'Unresolved', 'Preprint', 'Published', 'Journal', 'Conference'] as const;
+export const BASE_TAGS = ['Verified', 'Resolved', 'Unresolved', 'Preprint', 'Published', 'Reprint', 'Journal', 'Conference'] as const;
+/** A Publication's Version tags: which version the PDF on disk is. One at a time. */
+export const VERSION_TAGS = { preprint: 'Preprint', published: 'Published', reprint: 'Reprint' } as const;
 /** A Publication's Status tags, lowest first. Status only moves up on its own. */
 export const STATUS_TAGS = ['Unresolved', 'Resolved', 'Verified'] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
@@ -196,10 +198,12 @@ export class BrainWriter {
       id = undefined;
     }
     const pub = publicWorkUrls(meta.ids);
+    const reprintDoi = publicWorkUrls({ doi: meta.reprint?.doi }).doi;
     const identity = [
       ...[meta.key, ...(meta.aliases ?? [])].map((k) => `https://openalex.org/${k}`).filter((u) => /\/W\d+$/.test(u)),
       pub.doi,
       pub.arxiv,
+      reprintDoi,
     ].filter((u): u is string => Boolean(u));
     if (!id) {
       const found = await this.#findOne(identity);
@@ -273,26 +277,29 @@ export class BrainWriter {
         if ((await untagged(lower)) && !created) upgradedFrom = lower as SyncResult['upgradedFrom'];
       }
     }
-    // Version follows the PDF on disk, both ways.
+    // Version follows the PDF on disk, every way.
     if (meta.version) {
-      const want = meta.version === 'published' ? 'Published' : 'Preprint';
+      const want = VERSION_TAGS[meta.version];
       await tagged(want);
-      await untagged(want === 'Published' ? 'Preprint' : 'Published');
+      for (const other of Object.values(VERSION_TAGS)) if (other !== want) await untagged(other);
     }
     if (meta.year) await tagged(String(meta.year));
 
-    // URL attachments: local first, then public.
+    // URL attachments: local first, then public. A local URL under an alias (the key before the work
+    // was re-filed) still works, since the server redirects it, so it counts as there.
     const local = localWorkUrls(this.#config, meta.key);
-    const urls: { name: string; url: string | undefined }[] = [
-      { name: 'PDF (local)', url: meta.pdf?.file ? local.pdf : undefined },
-      { name: 'Abstract (local)', url: meta.abstract?.file ? local.abstract : undefined },
-      { name: 'Text (local)', url: meta.text?.status === 'ok' ? local.text : undefined },
+    const aliasLocal = (meta.aliases ?? []).map((k) => localWorkUrls(this.#config, k));
+    const urls: { name: string; url: string | undefined; also?: string[] }[] = [
+      { name: 'PDF (local)', url: meta.pdf?.file ? local.pdf : undefined, also: aliasLocal.map((l) => l.pdf) },
+      { name: 'Abstract (local)', url: meta.abstract?.file ? local.abstract : undefined, also: aliasLocal.map((l) => l.abstract) },
+      { name: 'Text (local)', url: meta.text?.status === 'ok' ? local.text : undefined, also: aliasLocal.map((l) => l.text) },
       { name: 'DOI', url: pub.doi },
       { name: 'arXiv', url: pub.arxiv },
       { name: 'OpenAlex', url: pub.openalex },
+      { name: 'DOI (reprint)', url: reprintDoi },
     ];
     for (const u of urls) {
-      if (!u.url || hasUrl(graph.attachments, u.url)) continue;
+      if (!u.url || [u.url, ...(u.also ?? [])].some((x) => hasUrl(graph.attachments, x))) continue;
       if (await this.#c.addUrl(this.#b, id, u.url, u.name)) changes.push(`attachment ${u.name}`);
     }
 
@@ -819,6 +826,7 @@ export function publicationBlock(meta: WorkMeta): string {
     arxiv: meta.ids?.arxiv,
     openalex: meta.ids?.openalex,
     aliases: meta.aliases?.length ? meta.aliases.join(', ') : undefined,
+    reprint: meta.reprint ? [meta.reprint.openalex, meta.reprint.doi && `doi:${meta.reprint.doi}`].filter(Boolean).join(', ') : undefined,
     year: meta.year ? String(meta.year) : undefined,
     venue: meta.venue?.openalex,
     authors: authors.length ? authors.join(', ') : undefined,

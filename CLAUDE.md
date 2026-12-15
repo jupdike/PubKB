@@ -37,6 +37,8 @@ All of these share `src/core/`.
 - `pubkb ingest [path]` — the same pipeline as the MCP tool, run from the shell.
   It writes the library, then the brain.
 - `pubkb sync [key…]` — writes works from the library to the brain.
+- `pubkb reprint <work> --of <original>` — re-files a work as a reprint of
+  another, under the original's key (DATA-MODEL.md, "Reprints").
 - `pubkb doctor` — checks that the library and the brain agree, and reports
   missing files, orphan thoughts and broken aliases.
 
@@ -71,7 +73,7 @@ All of these share `src/core/`.
 10. **No destructive brain operations** (deleting thoughts or links) from MCP
     tools. The human does those in TheBrain. The one exception is changing a
     thought's Status (`Unresolved` → `Resolved` → `Verified`) or Version
-    (`Preprint` ↔ `Published`) tag. Taking the old tag off is technically a
+    (`Preprint` ↔ `Published` ↔ `Reprint`) tag. Taking the old tag off is technically a
     removal, not new data, but it's allowed: with tags, adding the new one and
     removing the old one is the only way to change a status. pubkb removes only
     its own Status and Version tags, never the tags themselves, and never
@@ -96,6 +98,7 @@ All of these share `src/core/`.
 | Request | Do |
 |---|---|
 | "Add `<path to PDF>`" / "ingest the inbox" | `pubkb_ingest` |
+| "X is a reprint of Y" | `pubkb_mark_reprint` (already filed) or `pubkb_ingest` with `reprintOf` (a new PDF). Only on the human's word: OpenAlex doesn't link reprints to originals |
 | "Add `<DOI \| arXiv ID \| title>`" (no PDF) | `pubkb_add`: resolve it, create a Resolved stub, and report where open-access copies are |
 | "Expand the references of X" | `pubkb_expand_references` |
 | "What should I read next?" | `pubkb_frontier` |

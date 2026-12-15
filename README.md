@@ -129,6 +129,8 @@ pubkb ingest                      # every PDF in the inbox
 pubkb ingest ~/Downloads/x.pdf    # one PDF; it's copied, and the original stays put
 pubkb ingest --json               # the results as JSON
 pubkb ingest ingest/review/x.pdf --id 10.1234/abcd   # file a reviewed PDF as this work
+pubkb ingest x.pdf --id W2 --reprint-of W1           # x.pdf is record W2, a reprint of W1
+pubkb reprint W2 --of W1          # re-file a work already filed as W2 under W1
 pubkb ingest --no-brain           # the library only; pubkb sync writes the brain later
 ```
 
@@ -140,8 +142,8 @@ the meta file, and moves the PDF to `data/pdf/<key>.pdf`. Each file gets one
 result:
 
 - `added`: filed in the library.
-- `replaced`: the published version replaced a preprint, or a PDF of unknown
-  version such as an extended abstract, already filed.
+- `replaced`: the published version replaced a preprint, a reprint, or a PDF
+  of unknown version such as an extended abstract, already filed.
 - `upgraded`: filed in the library, and a stub the brain already had for the
   paper (from `pubkb_add`) became Verified.
 - `exists`: the same PDF is already in the library, so nothing changed.
@@ -152,6 +154,10 @@ result:
 After the library, ingest writes the work to the brain (`added`, `replaced`,
 and `exists` too, so a thought that fell behind catches up). If TheBrain isn't
 running, the library is still written, and the result says so.
+
+A reprint (a paper published again in an anthology, say) is filed under its
+original's key, with a `Reprint` tag: OpenAlex keeps the two as unlinked
+records, so you say which is which with `--reprint-of` or `pubkb reprint`.
 
 Ingest never downloads a PDF. It needs `pdfinfo` (part of Poppler, like
 `pdftotext`). The details are in [docs/DATA-MODEL.md](docs/DATA-MODEL.md#ingest).
@@ -176,7 +182,7 @@ pubkb finds thoughts by the ID in the meta file or by an identifier URL
 attached to them, never by name. It never renames a thought, never changes a
 type you chose, never touches a link you made, and never edits the note below
 the separator. The only things it removes are its own Status and Version
-tags, to change them: `Preprint` when the published PDF replaces a preprint's,
+tags, to change them: `Preprint` (or `Reprint`) when the published PDF replaces a preprint's,
 and `Resolved` when a paper you'd only resolved gets its PDF. The details are in
 [docs/DATA-MODEL.md](docs/DATA-MODEL.md#writing-the-brain).
 

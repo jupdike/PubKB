@@ -82,7 +82,8 @@ Each phase ends with something that works on its own.
 - [x] **Status and Version tags are pubkb's to change.** Changing one means
       adding the new tag and taking the old one off, which is technically a
       removal, but there's no other way to change a status. So when the
-      published PDF replaces a preprint's, `Preprint` comes off; when a stub
+      published PDF replaces a preprint's, `Preprint` comes off (likewise
+      `Reprint`); when a stub
       gets its PDF, `Resolved` comes off. These are the only removals pubkb
       makes in the brain (CLAUDE.md, rule 10). Status only moves up on its own.
 - [x] **Ingest writes the brain.** After the library: for `added`,

@@ -185,12 +185,12 @@ async function harness() {
 
 // ---- Tests ----------------------------------------------------------------------
 
-test('tools/list: the ten phase-5 tools, read-only ones marked, schemas with required arguments', async () => {
+test('tools/list: the eleven tools, read-only ones marked, schemas with required arguments', async () => {
   const h = await harness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [
-      'pubkb_add', 'pubkb_cited_by', 'pubkb_find', 'pubkb_get', 'pubkb_ingest', 'pubkb_link_same_work',
+      'pubkb_add', 'pubkb_cited_by', 'pubkb_find', 'pubkb_get', 'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_reprint',
       'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references', 'pubkb_verify_person',
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
@@ -539,7 +539,7 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
     for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
     const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
-    assert.equal(list.result.tools.length, 10);
+    assert.equal(list.result.tools.length, 11);
     const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
     assert.deepEqual(found.matches, []);
     assert.match(stderr, /pubkb mcp: serving the library/);
