@@ -17,7 +17,7 @@ import { popplerVersion } from '../src/core/pdftotext.ts';
 import { makePdf } from '../src/core/synthetic-pdf.ts';
 import { BrainWriter } from '../src/core/brain.ts';
 import { FakeBrain } from './fake-brain.ts';
-import { atomEntry, atomFeed, BRAIN_ID, fakeFetch, json } from './helpers.ts';
+import { atomEntry, atomFeed, BRAIN_ID, fakeFetch, json, scramble } from './helpers.ts';
 
 const skip = (await popplerVersion()) ? false : 'pdftotext is not installed';
 
@@ -473,6 +473,25 @@ test('a PDF with no text layer goes to review; with --id it is added with text u
     assert.deepEqual(meta.text, { status: 'unavailable', tool: 'pdftotext -layout', poppler: meta.text?.poppler });
     assert.equal(existsSync(h.paths.text('W200')), false);
     assert.equal(meta.abstract, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a PDF whose fonts don\'t decode goes to review; with --id it is added with text unavailable', { skip }, async () => {
+  const h = await harness();
+  try {
+    const body = 'A standard method for securing untrusted code is code rewriting, whereby operations are checked.';
+    await h.drop('dvips.pdf', makePdf({ pages: [Array(12).fill(scramble(body)), Array(12).fill(scramble(body))] }));
+    const r = one(await h.run(), 'review');
+    assert.match(r.reason, /no usable text layer/);
+
+    const added = one(await h.run(path.join(h.lib, r.movedTo), { id: '10.5555/jsr.2021.42' }), 'added');
+    assert.equal(added.text, 'unavailable');
+    const meta = await readMeta(h.lib, 'W200');
+    assert.equal(meta.text?.status, 'unavailable');
+    assert.equal(existsSync(h.paths.text('W200')), false);
+    assert.deepEqual(meta.discrepancies ?? [], []);
   } finally {
     await h.cleanup();
   }

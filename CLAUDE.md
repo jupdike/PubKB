@@ -83,7 +83,8 @@ All of these share `src/core/`.
 
 - By default, run `pdftotext -layout in.pdf data/text/<key>.txt`. Layout mode
   handles multi-column papers and displayed math better.
-- If the output is empty or garbled (a scanned PDF), record
+- If the output is empty or garbled (a scanned PDF, or fonts pdftotext
+  can't decode, whose letters don't form words), record
   `text.status = "unavailable"` in the meta file. There's no OCR in v1.
 - **Abstract clipping:** take the abstract from arXiv metadata when there is
   one. Otherwise clip it from the extracted text (the block between "Abstract"

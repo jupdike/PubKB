@@ -204,7 +204,7 @@ export class PubkbTools {
       if (!w.meta) throw new ToolError(`The library has no PDF of ${a.work} (it's a ${w.status ?? 'stub'} thought), so there's no text. pubkb_add lists open-access copies.`);
       const pdfPath = await this.#pdfPath(w.meta);
       if (w.meta.text?.status !== 'ok' || !w.meta.text.file) {
-        return { ...head(w), status: 'unavailable', text: null, pdfPath, note: 'The PDF has no text layer (scanned?). Read its pages from pdfPath.' };
+        return { ...head(w), status: 'unavailable', text: null, pdfPath, note: 'The PDF has no usable text layer (scanned, or fonts pdftotext cannot decode). Read its pages from pdfPath.' };
       }
       const text = await readFile(path.join(this.#ctx.config.libraryDir, 'data', w.meta.text.file), 'utf8');
       const offset = a.offset ?? 0;

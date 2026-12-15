@@ -152,7 +152,8 @@ Fields worth explaining:
   given to `pubkb ingest`, gets `file:` plus its original file name, with no
   folder. Like `pdf.addedAt`, it's personal (PLAN.md, "Library metadata").
 - `text`: has no `file`, and `status` is `"unavailable"`, when pdftotext
-  found no usable text layer (a scanned PDF). There's no OCR.
+  found no usable text layer: a scanned PDF, or fonts it can't decode
+  (the text is letters that don't form words). There's no OCR.
 - `abstract.source`: `arxiv` when the work has an arXiv ID, otherwise `pdf`
   (clipped from the text). `public` is true only for `arxiv` under
   `publicAbstracts: "arxiv-cc0"`.

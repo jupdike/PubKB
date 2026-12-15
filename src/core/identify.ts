@@ -218,13 +218,26 @@ export function clipAbstract(text: string): string | undefined {
 }
 
 /**
- * False when pdftotext found no real text layer: too little text, or mostly
- * symbols and replacement characters (a scanned PDF, or broken font encodings).
+ * A token that reads as a word: lower case, Capitalised or ALL CAPS (or a run of
+ * CJK and other caseless letters), with an apostrophe or hyphen inside, opening
+ * brackets or quotes before and closing punctuation after. "iZcfeQt4" is not one.
+ */
+const WORD = /^[("'[“‘]*(?:\p{Lu}?\p{Ll}+|\p{Lu}+|\p{Lo}+)(?:['’-]\p{L}+)*[-)"'\].,;:!?”’]*$/u;
+
+/**
+ * False when pdftotext found no real text layer: too little text, mostly
+ * symbols and replacement characters (a scanned PDF), or letters that don't
+ * form words (fonts whose encoding pdftotext can't decode, which turn
+ * "Introduction" into "Ã Ä8ÅÂÆ:ÇHÈÉ"). Real papers, math-heavy ones included,
+ * have two words in three or more; undecodable fonts, about one in ten.
  */
 export function textUsable(text: string): boolean {
   const chars = text.replace(/\s+/g, '');
   if (chars.length < 100) return false;
   const letters = chars.match(/\p{L}/gu)?.length ?? 0;
   const replacement = chars.match(/�/g)?.length ?? 0;
-  return letters / chars.length >= 0.5 && replacement / chars.length < 0.05;
+  if (letters / chars.length < 0.5 || replacement / chars.length >= 0.05) return false;
+  const tokens = text.split(/\s+/).filter(Boolean);
+  const words = tokens.filter((t) => WORD.test(t)).length;
+  return words / tokens.length >= 0.4;
 }

@@ -337,7 +337,7 @@ async function identify(
   const tried: Candidate[] = [];
   if (!pdf.usable) {
     return {
-      reason: "The PDF has no usable text layer (scanned?), so its title can't be checked against page 1. Ingest it with --id.",
+      reason: "The PDF has no usable text layer (scanned, or fonts pdftotext can't decode), so its title can't be checked against page 1. Ingest it with --id.",
       candidates: pdf.ids.map((c) => ({ note: `${label(c)} (${c.from})` })),
     };
   }

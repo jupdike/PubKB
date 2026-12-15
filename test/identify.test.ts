@@ -14,6 +14,7 @@ import {
 } from '../src/core/identify.ts';
 import { decideVersion } from '../src/core/ingest.ts';
 import type { Work } from '../src/core/openalex.ts';
+import { scramble } from './helpers.ts';
 
 test('splitPages splits on form feeds and drops the empty tail', () => {
   assert.deepEqual(splitPages('one\ftwo\f'), ['one', 'two']);
@@ -139,6 +140,11 @@ test('textUsable rejects near-empty and garbled text', () => {
   assert.equal(textUsable('\f\f  \n'), false);
   assert.equal(textUsable('#$%^&*()!@'.repeat(30)), false);
   assert.equal(textUsable('�'.repeat(50) + 'abc'.repeat(30)), false);
+  // Fonts pdftotext can't decode: letters, but not words.
+  assert.equal(textUsable(scramble('A standard method for securing untrusted code is code rewriting. '.repeat(10))), false);
+  // Math-heavy prose, and text with no case, still pass.
+  assert.equal(textUsable('Let f(x) = x^2 + 1, so that f\'(x) = 2x for all x ∈ R. Then the map is proper. '.repeat(10)), true);
+  assert.equal(textUsable('本文提出一种新的方法 用于验证不可信的二进制代码 '.repeat(10)), true);
 });
 
 const preprintOnly: Work = {

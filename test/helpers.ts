@@ -61,3 +61,10 @@ export function atomFeed(...entries: string[]): string {
   ${entries.join('\n')}
 </feed>`;
 }
+
+/** Text as an undecodable font gives it: each glyph comes out as some other character. */
+export function scramble(text: string): string {
+  const from = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const to = 'yZ|fc4Je_ia8Rm2pdeEgiv7Ük8Q@Ö3BGp9Ñ2/0ÍXWÕ$IRS>.13K';
+  return [...text].map((c) => (from.includes(c) ? to[from.indexOf(c)] : c)).join('');
+}
