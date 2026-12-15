@@ -1,8 +1,9 @@
 // `pubkb doctor`: checks that everything pubkb depends on is in place.
 //
 // Phase 0 covers the setup: Node, the config files, the library folders,
-// pdftotext, the port (and whether pubkb serve holds it), OpenAlex and TheBrain. Later phases add the checks that
-// the library and the brain agree (missing files, orphan thoughts, broken aliases).
+// pdftotext, the port (and whether pubkb serve holds it), OpenAlex and TheBrain.
+// Phase 4 adds the brain: its types, and whether every work in the library has
+// its thought. Later phases add missing files, orphan thoughts and broken aliases.
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
@@ -14,6 +15,7 @@ import { ensureLibraryDirs } from './core/library.ts';
 import { getRateLimit } from './core/openalex.ts';
 import { extractText, popplerVersion } from './core/pdftotext.ts';
 import { makePdf } from './core/synthetic-pdf.ts';
+import { type BrainReport, brainReport, TYPES } from './core/brain.ts';
 import { TheBrainClient } from './core/thebrain.ts';
 
 export type Status = 'ok' | 'warn' | 'fail';
@@ -61,7 +63,37 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<Check[]> {
     checkOpenAlex(config, fetchFn),
     checkTheBrain(config, fetchFn),
   ]);
-  return checks.concat(results.flat());
+  checks.push(...results.flat());
+  if (checks.some((c) => c.name === 'TheBrain' && c.status === 'ok')) {
+    const { thebrainApiUrl: url, thebrainApiKey: key } = config.secrets;
+    checks.push(...(await checkBrainAgreement(config, new TheBrainClient(url!, key!, fetchFn))));
+  }
+  return checks;
+}
+
+/** The brain's types, and whether every work in the library has its thought. */
+export async function checkBrainAgreement(config: Config, client: TheBrainClient): Promise<Check[]> {
+  let r: BrainReport;
+  try {
+    r = await brainReport(client, config.brainId, config.libraryDir);
+  } catch (err) {
+    return [warn('Brain', `couldn't compare the library with the brain: ${(err as Error).message}`)];
+  }
+  const checks: Check[] = [];
+  if (r.missingTypes.length === TYPES.length) checks.push(warn('Brain types', 'none yet; run pubkb init'));
+  else if (r.missingTypes.length) checks.push(warn('Brain types', `missing ${r.missingTypes.join(', ')}; run pubkb init`));
+  else if (r.duplicateTypes.length) {
+    const d = r.duplicateTypes.map((x) => `${x.ids.length} named ${x.name}${x.used ? ` (pubkb uses ${x.used})` : ''}`);
+    checks.push(warn('Brain types', `${d.join('; ')}. Delete the extra ones in TheBrain.`));
+  } else checks.push(ok('Brain types', TYPES.join(', ')));
+
+  const problems = [
+    r.notSynced.length && `${r.notSynced.length} not in the brain yet (${r.notSynced.slice(0, 5).join(', ')}${r.notSynced.length > 5 ? ', …' : ''}); run pubkb sync`,
+    r.gone.length && `${r.gone.length} whose thought is gone (${r.gone.slice(0, 5).map((g) => g.key).join(', ')}); pubkb sync finds or recreates it`,
+  ].filter(Boolean);
+  const of = `${r.works} work${r.works === 1 ? '' : 's'}`;
+  checks.push(problems.length ? warn('Brain sync', `${of}: ${problems.join('; ')}`) : ok('Brain sync', r.works ? `${of}, each with its thought` : 'the library has no works yet'));
+  return checks;
 }
 
 export function checkNode(version: string): Check {

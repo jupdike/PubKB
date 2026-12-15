@@ -4,10 +4,14 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ArxivClient } from './core/arxiv.ts';
-import { ConfigError, loadConfig } from './core/config.ts';
-import { ingest, type IngestResult } from './core/ingest.ts';
+import { BrainWriter, type SyncResult } from './core/brain.ts';
+import { type Config, ConfigError, loadConfig } from './core/config.ts';
+import { isUnreachable, unreachableReason } from './core/http.ts';
+import { type BrainOutcome, ingest, type IngestResult } from './core/ingest.ts';
 import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
-import { openAlexClient } from './core/openalex.ts';
+import { listMetaKeys, readMeta } from './core/meta.ts';
+import { type OpenAlexClient, openAlexClient } from './core/openalex.ts';
+import { TheBrainClient } from './core/thebrain.ts';
 import { localWorkUrls } from './core/urls.ts';
 import { formatChecks, runDoctor } from './doctor.ts';
 import { PortInUseError, serveBanner, startServer } from './serve.ts';
@@ -19,10 +23,15 @@ Commands:
   doctor [--json]   Check Node, config, library folders, pdftotext, the port,
                     OpenAlex and TheBrain.
   serve [--quiet]   Serve the library at the local URLs the brain links to.
-  ingest [path] [--id <ref>] [--json]
+  init [--json]     Create the thought types and tags in the brain.
+  ingest [path] [--id <ref>] [--no-brain] [--json]
                     Identify and file a PDF, or every PDF in a folder
-                    (default: the inbox). --id names the work (W-id, DOI or
-                    arXiv ID) for a PDF that went to ingest/review/.
+                    (default: the inbox), then write it to the brain.
+                    --id names the work (W-id, DOI or arXiv ID) for a PDF
+                    that went to ingest/review/.
+  sync [key...] [--json]
+                    Write works from the library to the brain (default:
+                    all of them). Safe to repeat: unchanged works write nothing.
   service <action>  macOS: run pubkb serve at login (launchd user agent).
     install [--node <path>] [--print]   write the plist and load it
                                         (--print: show the plist, change nothing)
@@ -30,7 +39,7 @@ Commands:
     restart                             restart it (after npm run build)
     status                              show the agent and the port
 
-Planned (see PLAN.md): mcp, init.`;
+Planned (see PLAN.md): mcp.`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
@@ -46,8 +55,11 @@ async function main(argv: string[]): Promise<number> {
       return service(args);
     case 'ingest':
       return ingestCommand(args);
-    case 'mcp':
     case 'init':
+      return initCommand(args);
+    case 'sync':
+      return syncCommand(args);
+    case 'mcp':
       console.error(`pubkb ${command} isn't built yet. See PLAN.md.`);
       return 2;
     case undefined:
@@ -91,9 +103,11 @@ async function ingestCommand(args: string[]): Promise<number> {
   let target: string | undefined;
   let id: string | undefined;
   let asJson = false;
+  let toBrain = true;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--json') asJson = true;
+    else if (a === '--no-brain') toBrain = false;
     else if (a === '--id') {
       id = args[++i];
       if (!id) {
@@ -119,9 +133,11 @@ async function ingestCommand(args: string[]): Promise<number> {
   const paths = libraryPaths(config.libraryDir);
   const openalex = openAlexClient(config, paths.openalexCache);
   const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const writer = toBrain ? brainWriter(config, openalex) : undefined;
+  if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
   let results: IngestResult[];
   try {
-    results = await ingest(target, { ...config, openalex, arxiv }, { id });
+    results = await ingest(target, { ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id });
   } catch (err) {
     console.error((err as Error).message);
     return 1;
@@ -138,7 +154,87 @@ async function ingestCommand(args: string[]): Promise<number> {
         `arXiv: ${arxiv.usage.apiCalls} calls, ${arxiv.usage.cacheHits} from cache.`,
     );
   }
-  return results.some((r) => r.result === 'error') ? 1 : 0;
+  return results.some((r) => r.result === 'error' || (r.result !== 'review' && r.brain && 'error' in r.brain)) ? 1 : 0;
+}
+
+/** A writer for the configured brain, or the reason there can't be one. */
+function brainWriter(config: Config, openalex?: OpenAlexClient): BrainWriter | string {
+  const { thebrainApiUrl: url, thebrainApiKey: key } = config.secrets;
+  if (!url || !key) return 'THEBRAIN_API_URL and THEBRAIN_API_KEY must be set in .env';
+  return new BrainWriter({ client: new TheBrainClient(url, key), brainId: config.brainId, libraryDir: config.libraryDir, config, openalex });
+}
+
+/** An error from the brain, said plainly when TheBrain isn't there at all. */
+function brainError(err: unknown): string {
+  return isUnreachable(err) ? `can't reach TheBrain (${unreachableReason(err)}). Is it running with the local API on?` : (err as Error).message;
+}
+
+async function initCommand(args: string[]): Promise<number> {
+  const config = loadConfig();
+  const writer = brainWriter(config);
+  if (typeof writer === 'string') {
+    console.error(writer);
+    return 1;
+  }
+  let result;
+  try {
+    result = await writer.init();
+  } catch (err) {
+    console.error(brainError(err));
+    return 1;
+  }
+  if (args.includes('--json')) console.log(JSON.stringify(result, null, 2));
+  else {
+    console.log(result.created.length ? `Created: ${result.created.join(', ')}.` : 'Nothing to create.');
+    if (result.existing.length) console.log(`Already there: ${result.existing.join(', ')}.`);
+  }
+  return 0;
+}
+
+async function syncCommand(args: string[]): Promise<number> {
+  const asJson = args.includes('--json');
+  const unknown = args.find((a) => a.startsWith('--') && a !== '--json');
+  if (unknown) {
+    console.error(`Unknown option: ${unknown}\n\n${USAGE}`);
+    return 2;
+  }
+  const config = loadConfig();
+  const paths = libraryPaths(config.libraryDir);
+  const writer = brainWriter(config, openAlexClient(config, paths.openalexCache));
+  if (typeof writer === 'string') {
+    console.error(writer);
+    return 1;
+  }
+  const named = args.filter((a) => !a.startsWith('--'));
+  const keys = named.length ? named : await listMetaKeys(config.libraryDir);
+  const results: ({ key: string } & BrainOutcome)[] = [];
+  for (const key of keys) {
+    try {
+      results.push(await writer.syncWork(key));
+    } catch (err) {
+      results.push({ key, error: brainError(err) });
+      if (isUnreachable(err)) break;
+    }
+  }
+  if (asJson) console.log(JSON.stringify({ results, requests: writer.client.usage }, null, 2));
+  else {
+    if (!keys.length) console.log('The library has no works yet.');
+    for (const r of results) {
+      const title = 'error' in r ? '' : ` ${JSON.stringify((await readMeta(config.libraryDir, r.key)).title ?? '')}`;
+      console.log(`${r.key}${title}\n${formatBrain(r).map((l) => `         ${l}`).join('\n')}`);
+    }
+    console.log(`\nTheBrain: ${writer.client.usage.reads} reads, ${writer.client.usage.writes} writes.`);
+  }
+  return results.some((r) => 'error' in r) ? 1 : 0;
+}
+
+/** Lines describing what a sync did. */
+function formatBrain(b: BrainOutcome): string[] {
+  if ('error' in b) return [`brain: not written: ${b.error}`];
+  const s = b as SyncResult;
+  const head = s.created ? `brain: created thought ${s.thoughtId}` : s.changes.length ? `brain: updated thought ${s.thoughtId}` : 'brain: up to date';
+  const changes = s.changes.filter((c) => c !== 'created the Publication thought');
+  return [head, ...(changes.length ? [`  ${changes.join(', ')}`] : []), ...s.warnings.map((w) => `brain warning: ${w}`)];
 }
 
 function formatResult(r: IngestResult, config: { port: number }): string {
@@ -158,11 +254,12 @@ function formatResult(r: IngestResult, config: { port: number }): string {
           r.previous && `replaced the ${r.previous.version ?? 'previous'} PDF, kept as ${r.previous.keptAs}`,
           !r.sourceRemoved && "copied; the original stays where it was (it isn't in the inbox)",
           ...r.warnings.map((w) => `warning: ${w}`),
+          ...(r.brain ? formatBrain(r.brain) : []),
           localWorkUrls(config, r.key).page,
         ]),
       ].join('\n');
     case 'exists':
-      return `${pad('exists')}${r.key}  ${name} (same PDF; nothing changed)`;
+      return [`${pad('exists')}${r.key}  ${name} (same PDF; the library is unchanged)`, ...more(r.brain ? formatBrain(r.brain) : [])].join('\n');
     case 'review':
       return [
         `${pad('review')}${name} → ${r.movedTo}`,

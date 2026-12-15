@@ -48,6 +48,7 @@ library/
     ├── text/<key>.txt   pdftotext -layout output
     ├── abstract/<key>.md
     ├── meta/<key>.json  source of truth for this work (below)
+    ├── brain.json       IDs of the types and tags pubkb made in the brain (see "Writing the brain")
     └── cache/
         ├── openalex/    raw OpenAlex responses (below)
         └── arxiv/       raw arXiv API responses (below)
@@ -98,7 +99,8 @@ and the CLI, say) don't coordinate, so avoid running both ingests together.
   "authors": [
     { "position": 1, "name": "…", "openalex": "A…", "orcid": "0000-…", "institutions": ["I…"] }
   ],
-  "venue": { "openalex": "S…", "name": "…", "type": "conference" },
+  "institutions": { "I…": { "name": "…", "ror": "0…" } },
+  "venue": { "openalex": "S…", "name": "…", "type": "conference", "issn_l": "…" },
   "references": ["W…", "W…"],
   "pdf": { "file": "pdf/W2626778328.pdf", "sha256": "…", "source": "file:1706.03762v7.pdf", "addedAt": "…", "pages": 15 },
   "text": { "file": "text/W2626778328.txt", "status": "ok", "tool": "pdftotext -layout", "poppler": "26.04.0" },
@@ -142,6 +144,13 @@ Fields worth explaining:
   compared by year and month, but only by year when one is just a year:
   OpenAlex writes those as `YYYY-01-01`.
 
+- `institutions`: the names and ROR IDs of the institutions in
+  `authors[].institutions`, so that Organization thoughts can be made from
+  the meta file alone. `pubkb sync` fills it in for meta files written before
+  it existed (from the cached OpenAlex record).
+- `brain.thoughtId`: the Publication thought, written by `pubkb sync` (and by
+  ingest) right after the thought is created. Like `pdf.source`, it's personal.
+
 Resolved and Unresolved stubs (papers with no PDF) have no meta file. They exist
 only in the brain, with their identifiers in the `pubkb` note block. A stub gets
 a meta file when it's promoted to Verified.
@@ -156,10 +165,16 @@ inbox (not its `review/` folder). Each PDF gets one result:
 |---|---|
 | `added` | Filed under its key, with meta, text and abstract. |
 | `replaced` | The published version replaced a preprint already in the library. The preprint's PDF is kept in `ingest/review/<key>-preprint-<sha8>.pdf` with a note. |
-| `exists` | A meta file already records this SHA-256. Nothing changed, and the file stays where it was. |
+| `exists` | A meta file already records this SHA-256. The library is unchanged, and the file stays where it was. |
 | `review` | Moved to `ingest/review/` with a `.md` note giving the reason, the identifiers found and the candidates. Nothing in `data/` changed. |
 | `error` | Not a PDF, an API failure, and so on. Nothing moved. |
-| `upgraded` | Phase 4: a Resolved stub in the brain became Verified. |
+| `upgraded` | Phase 5: a Resolved stub in the brain became Verified. |
+
+`added`, `replaced` and `exists` are then written to the brain (see "Writing
+the brain"), and the result says what changed there or why it couldn't. The
+brain comes after the library's commit point, so a brain that's closed or
+refuses a write loses nothing: `pubkb sync`, or the next ingest of the same
+PDF, finishes the job. `pubkb ingest --no-brain` skips the brain.
 
 **Identifying the PDF.** A PDF names many papers besides itself, so ingest reads
 identifiers only from pages 1–2, stops at a References or Bibliography heading,
@@ -263,6 +278,10 @@ pointing its own domain at your machine (DNS rebinding).
 
 ### Links
 
+TheBrain's local API can't create or list link types yet, so for now pubkb's
+links have **no type and no name** (PLAN.md). Each one's type follows from the
+types of its two thoughts, so it can be set later on every existing link.
+
 | Link type | Parent → child | Arrow reads | Notes |
 |---|---|---|---|
 | `Cites` | cited → citing | citing → cited | The arrow points from child to parent. Not one-way for now (see PLAN.md). |
@@ -272,9 +291,13 @@ pointing its own domain at your machine (DNS rebinding).
 | `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. |
 | `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. |
 
-Thought types, tags and link types are created by `pubkb init`. Their API
-representation is to be checked against the TheBrain API docs
-(<https://api.bra.in>).
+`pubkb init` creates the thought types and the fixed tags, and links each type
+as a child of the brain's home thought, so the brain opens onto the types and
+through them every thought pubkb makes. It links only a type that has no link
+to the home thought, and only in `init`: a type the human moves elsewhere
+stays there. Year tags are made as needed. Thought types and tags are thoughts of kind 2 and 4 in the local
+API. A thought's type is set by linking it to the type as a parent, and a tag
+is attached the same way.
 
 ### Notes: two owners
 
@@ -292,9 +315,17 @@ authors: A… (1), A… (2)
 Anything below this line belongs to the human (or Cerebro). pubkb never edits it.
 ````
 
+The Publication block also has `version`, `aliases`, `year` and `venue` when
+they're known.
+
 - **Person:** `orcid`, `openalex` (author ID).
 - **Organization:** `ror`, `openalex` (institution ID).
 - **Venue:** `openalex` (source ID), `issn_l` when there is one.
+
+The separator is a Markdown thematic break (`---`). pubkb rewrites the block
+only when its content changes, and keeps everything after it byte for byte. A
+note with no block gets one on top, with the separator between it and the
+text that was already there.
 
 The `pubkb` block makes every identifier visible to TheBrain search, so an agent
 can find a thought by DOI.
@@ -307,13 +338,67 @@ Local (work only on the owner's machine): `PDF (local)`, `Abstract (local)`,
 Public: `DOI` → `https://doi.org/<doi>`, `arXiv` → `https://arxiv.org/abs/<id>`,
 `OpenAlex` → `https://openalex.org/<W-id>`.
 
+Local URLs appear only for files the library has (no `Text (local)` when the
+text is unavailable, say).
+
+Person, Organization and Venue thoughts carry their identifiers as URL
+attachments too: `ORCID` → `https://orcid.org/<id>`, `ROR` →
+`https://ror.org/<id>`, `OpenAlex` → `https://openalex.org/<A-, I- or S-id>`.
+Those URLs are how pubkb finds them again.
+
 ### File attachment: the arXiv abstract
 
 When `publicAbstracts` is `"arxiv-cc0"` and the abstract came from arXiv, it is
 attached to the Publication thought as a text file, `abstract.md`, with a line
-naming arXiv as the source and CC0 as the license. Abstracts from any other
+naming arXiv as the source and CC0 as the license. It's attached once and
+never replaced. Abstracts from any other
 source (publisher, OpenAlex, clipped from the PDF) are never attached; they stay
 in the local library.
+
+## Writing the brain
+
+`pubkb sync [key…]`, and ingest after the library, run one writer
+(`src/core/brain.ts`). For each work it makes or updates the Publication
+thought, its tags, its URL attachments, the arXiv abstract file and its note's
+`pubkb` block. Then it makes or finds the Venue, a Person for each author and an
+Organization for each of their institutions, linked as parents of the
+publication, and the `Cites` links to and from other works the brain has.
+
+**Finding thoughts.** By the ID in `brain.thoughtId`, then by an identifier URL
+attached to a thought (TheBrain's `by-location` lookup): the work's OpenAlex
+URL, its aliases', its DOI, its arXiv URL. For a Person, the ORCID URL comes
+before the OpenAlex author URL; for an Organization, ROR before OpenAlex. Never
+by name (CLAUDE.md, rule 7): two authors with one name and different
+identifiers are two Person thoughts. If two thoughts carry the same identifier,
+pubkb stops (for a publication) or doesn't link (for a person, organization or
+venue) and says so. The human merges them.
+
+**Idempotent.** A sync reads the thought's graph and note first and writes only
+what's missing, so an unchanged work costs reads and no writes.
+
+**What pubkb leaves alone.** It never renames a thought, never changes a type
+the human set (it sets one only on a thought with none), never changes or
+removes a link it didn't make, and never edits a note below the separator.
+The only removals it makes are to change a Status or Version tag, since with
+tags the old one has to come off (CLAUDE.md, rule 10): when the published PDF
+replaces a preprint's, `Preprint` comes off, and when a work moves up to
+`Verified`, `Resolved` or `Unresolved` comes off. The tags themselves stay.
+Status only moves up on its own: if the thought already has a higher status
+than the meta file, pubkb leaves it and warns.
+
+**Limits.** Person thoughts for the first 50 authors of a work (a warning names
+the rest). A Person needs an ORCID or an OpenAlex author ID; `Verified` when
+there's an ORCID. An Organization needs an OpenAlex institution ID;
+`Verified` when there's a ROR ID.
+
+**`data/brain.json`.** TheBrain's lists of types and tags lag its writes by a
+moment, so a list can't tell pubkb whether it has just made a type; two runs
+close together would each make one. pubkb records the IDs of the types and tags
+it makes in `data/brain.json`, with the Brain ID, and checks them by ID (which
+doesn't lag) before it trusts a list. The file isn't tracked by git, and it can
+be rebuilt from the brain: delete it and run `pubkb init`. If the brain has two
+types with one name and the file doesn't say which, pubkb stops and asks the
+human to delete one; `pubkb doctor` reports such duplicates.
 
 ## Status lifecycle
 

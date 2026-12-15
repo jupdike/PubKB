@@ -57,7 +57,7 @@ Every tool accepts a **work reference**: a work key, an OpenAlex W-id, a DOI,
 
 | Tool | Args | Does |
 |---|---|---|
-| `pubkb_ingest` | `path?` (file or folder; default: the inbox), `id?` (the work, for a PDF in review) | Full pipeline. Returns one result per file: `added`, `replaced` (published PDF replaced a preprint), `upgraded`, `exists`, `review` or `error`. See DATA-MODEL.md, "Ingest" |
+| `pubkb_ingest` | `path?` (file or folder; default: the inbox), `id?` (the work, for a PDF in review) | Full pipeline, the brain included. Returns one result per file: `added`, `replaced` (published PDF replaced a preprint), `upgraded`, `exists`, `review` or `error`; the first three also say what was written to the brain, or why it couldn't be. See DATA-MODEL.md, "Ingest" |
 | `pubkb_add` | `identifier` (DOI, arXiv ID, W-id, or title) | Creates a Resolved stub. Title input returns candidates; nothing is created until one is chosen |
 | `pubkb_expand_references` | `work` | Adds the work's references as parents, creating stubs as needed |
 | `pubkb_expand_cited_by` | `work`, `limit` (required) | Adds citing works as children |

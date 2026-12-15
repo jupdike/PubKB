@@ -1,5 +1,4 @@
-// Client for TheBrain's local API (the desktop app). Phase 0 needs only reads;
-// phase 4 adds the writes.
+// Client for TheBrain's local API (the desktop app).
 //
 // Uses version 2 of the API (paths under <base>/v2/). The spec is in
 // docs/api.bra.in-v2-docs.json (git-ignored; fetch it from https://api.bra.in).
@@ -7,8 +6,11 @@
 // "Authorization: Bearer <key>" returns { id, name, homeThoughtId }. A wrong
 // key and a brain the key can't open both return 401. An app too old to have
 // version 2 returns 404.
+//
+// The API has no endpoint for link types, so pubkb's links carry no type or
+// name for now (PLAN.md, "Link types").
 
-import { type FetchFn, getJson } from './http.ts';
+import { type FetchFn, getJson, HttpError } from './http.ts';
 
 export interface Brain {
   id: string;
@@ -16,12 +18,62 @@ export interface Brain {
   homeThoughtId: string;
 }
 
-const TIMEOUT_MS = 5_000;
+export const ThoughtKind = { Normal: 1, Type: 2, Tag: 4 } as const;
+/** From thought A to thought B: Child makes B a child of A, Parent makes B a parent of A. */
+export const Relation = { Child: 1, Parent: 2, Jump: 3 } as const;
+
+export interface Thought {
+  id: string;
+  name?: string | null;
+  kind: number;
+  typeId?: string | null;
+  label?: string | null;
+  forgottenDateTime?: string | null;
+}
+
+export interface Link {
+  id: string;
+  thoughtIdA: string;
+  thoughtIdB: string;
+  relation: number;
+  name?: string | null;
+  typeId?: string | null;
+  /** 1 ordinary, 2 type → instance, 3 type → subtype, 5 tag → tagged thought, 7 tag → subtag. */
+  meaning?: number;
+}
+
+export interface Attachment {
+  id: string;
+  sourceId: string;
+  sourceType?: number;
+  name?: string | null;
+  /** 3 is an external URL. */
+  type: number;
+  location?: string | null;
+}
+
+export const AttachmentType = { ExternalUrl: 3 } as const;
+
+export interface ThoughtGraph {
+  activeThought: Thought;
+  parents?: Thought[];
+  children?: Thought[];
+  jumps?: Thought[];
+  tags?: Thought[];
+  type?: Thought | null;
+  links?: Link[];
+  attachments?: Attachment[];
+}
+
+const READ_TIMEOUT_MS = 5_000;
+const WRITE_TIMEOUT_MS = 30_000;
 
 export class TheBrainClient {
   readonly baseUrl: string;
   readonly #apiKey: string;
   readonly #fetch: FetchFn;
+  /** Requests sent, by method: lets a caller (and the tests) see that a second sync wrote nothing. */
+  readonly usage = { reads: 0, writes: 0 };
 
   constructor(baseUrl: string, apiKey: string, fetchFn: FetchFn = fetch) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
@@ -30,15 +82,126 @@ export class TheBrainClient {
   }
 
   getBrain(brainId: string): Promise<Brain> {
-    return this.#get(`v2/brains/${encodeURIComponent(brainId)}`);
+    return this.#get(`v2/brains/${enc(brainId)}`);
   }
 
   listBrains(): Promise<Brain[]> {
     return this.#get('v2/brains');
   }
 
+  // ---- Thoughts ------------------------------------------------------------
+
+  /** The thought, or undefined when the brain has no thought with that ID. */
+  async getThought(brainId: string, id: string): Promise<Thought | undefined> {
+    return notFoundAsUndefined(this.#get<Thought>(`v2/thoughts/${enc(brainId)}/${enc(id)}`));
+  }
+
+  getGraph(brainId: string, id: string): Promise<ThoughtGraph> {
+    return this.#get(`v2/thoughts/${enc(brainId)}/${enc(id)}/graph`);
+  }
+
+  getTypes(brainId: string): Promise<Thought[]> {
+    return this.#get(`v2/thoughts/${enc(brainId)}/types`);
+  }
+
+  getTags(brainId: string): Promise<Thought[]> {
+    return this.#get(`v2/thoughts/${enc(brainId)}/tags`);
+  }
+
+  /**
+   * Creates a thought and returns its ID. Without a source thought it is an
+   * orphan. Creating a tag under the name of an existing tag (ignoring case)
+   * returns that tag's ID and creates nothing.
+   */
+  async createThought(
+    brainId: string,
+    t: { name: string; kind: number; typeId?: string; sourceThoughtId?: string; relation?: number },
+  ): Promise<string> {
+    const r = await this.#send<{ id: string }>('POST', `v2/thoughts/${enc(brainId)}`, t);
+    return r.id;
+  }
+
+  // ---- Links ---------------------------------------------------------------
+
+  async getLink(brainId: string, a: string, b: string): Promise<Link | undefined> {
+    return notFoundAsUndefined(this.#get<Link>(`v2/links/${enc(brainId)}/${enc(a)}/${enc(b)}`));
+  }
+
+  /**
+   * Links A to B (Relation.Child makes B a child of A). Two thoughts have at
+   * most one link, and posting a pair that has one changes that link, so
+   * callers check first.
+   */
+  async createLink(brainId: string, l: { thoughtIdA: string; thoughtIdB: string; relation: number }): Promise<string> {
+    const r = await this.#send<{ id: string }>('POST', `v2/links/${enc(brainId)}`, l);
+    return r.id;
+  }
+
+  /** Used for exactly one thing: taking pubkb's own Status or Version tag off a thought to change it (CLAUDE.md, rule 10). */
+  async deleteLink(brainId: string, linkId: string): Promise<void> {
+    await this.#send('DELETE', `v2/links/${enc(brainId)}/${enc(linkId)}`);
+  }
+
+  // ---- Notes ---------------------------------------------------------------
+
+  async getNoteMarkdown(brainId: string, thoughtId: string): Promise<string> {
+    const r = await this.#get<{ markdown?: string | null }>(`v2/notes/${enc(brainId)}/${enc(thoughtId)}`);
+    return r.markdown ?? '';
+  }
+
+  async setNoteMarkdown(brainId: string, thoughtId: string, markdown: string): Promise<void> {
+    await this.#send('POST', `v2/notes/${enc(brainId)}/${enc(thoughtId)}/update`, { markdown });
+  }
+
+  // ---- Attachments ---------------------------------------------------------
+
+  /** Attachments anywhere in the brain at this URL (scheme, trailing slash and host case ignored). */
+  findByUrl(brainId: string, url: string): Promise<Attachment[]> {
+    return this.#get(`v2/attachments/${enc(brainId)}/by-location?${new URLSearchParams({ location: url, type: '3' })}`);
+  }
+
+  /** Adds a URL attachment. False when the thought already has it (HTTP 409). */
+  async addUrl(brainId: string, thoughtId: string, url: string, name: string): Promise<boolean> {
+    try {
+      await this.#send('POST', `v2/attachments/${enc(brainId)}/${enc(thoughtId)}/url?${new URLSearchParams({ url, name })}`);
+      return true;
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 409) return false;
+      throw err;
+    }
+  }
+
+  async addFile(brainId: string, thoughtId: string, fileName: string, content: string, type = 'text/markdown'): Promise<void> {
+    const form = new FormData();
+    form.append('file', new Blob([content], { type }), fileName);
+    await this.#send('POST', `v2/attachments/${enc(brainId)}/${enc(thoughtId)}/file`, form);
+  }
+
+  // ---- Plumbing ------------------------------------------------------------
+
   #get<T>(path: string): Promise<T> {
-    return getJson<T>(this.#fetch, new URL(path, this.baseUrl).href, { Authorization: `Bearer ${this.#apiKey}` }, TIMEOUT_MS);
+    this.usage.reads++;
+    return getJson<T>(this.#fetch, new URL(path, this.baseUrl).href, this.#auth(), READ_TIMEOUT_MS);
+  }
+
+  async #send<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+    this.usage.writes++;
+    const url = new URL(path, this.baseUrl).href;
+    const headers: Record<string, string> = { Accept: 'application/json', ...this.#auth() };
+    let payload: BodyInit | undefined;
+    if (body instanceof FormData) payload = body;
+    else if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+    const res = await this.#fetch(url, { method, headers, body: payload, signal: AbortSignal.timeout(WRITE_TIMEOUT_MS) });
+    const text = await res.text();
+    if (!res.ok) throw new HttpError(url, res.status, text);
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  #auth(): Record<string, string> {
+    return { Authorization: `Bearer ${this.#apiKey}` };
   }
 }
 
@@ -48,4 +211,15 @@ export function normalizeBaseUrl(url: string): string {
   if (u.pathname === '/' || u.pathname === '') u.pathname = '/api/';
   if (!u.pathname.endsWith('/')) u.pathname += '/';
   return u.href;
+}
+
+const enc = encodeURIComponent;
+
+async function notFoundAsUndefined<T>(p: Promise<T>): Promise<T | undefined> {
+  try {
+    return await p;
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 404) return undefined;
+    throw err;
+  }
 }

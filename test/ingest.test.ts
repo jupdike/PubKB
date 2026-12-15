@@ -14,7 +14,9 @@ import { readMeta } from '../src/core/meta.ts';
 import { OpenAlexClient, type Work } from '../src/core/openalex.ts';
 import { popplerVersion } from '../src/core/pdftotext.ts';
 import { makePdf } from '../src/core/synthetic-pdf.ts';
-import { atomEntry, atomFeed, fakeFetch, json } from './helpers.ts';
+import { BrainWriter } from '../src/core/brain.ts';
+import { FakeBrain } from './fake-brain.ts';
+import { atomEntry, atomFeed, BRAIN_ID, fakeFetch, json } from './helpers.ts';
 
 const skip = (await popplerVersion()) ? false : 'pdftotext is not installed';
 
@@ -497,4 +499,46 @@ test('buildMeta: venue from the DOI location; a YYYY-01-01 date is a year, not a
   // A real gap in years is still reported.
   const later = buildMeta({ ...base, arxivEntry: { ...arxivEntry, published: '2021-03-04T00:00:00Z' } });
   assert.deepEqual(later.discrepancies, ['arXiv v1 2021-03-04; published 2022-01-01 (Proceedings of Synthetic Things)']);
+});
+
+test('with a brain: ingest writes the thought; a replacement swaps the Version tag; a brain failure loses nothing', { skip }, async () => {
+  const h = await harness();
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+
+    await h.drop('preprint.pdf', arxivPdf('2103.00003', MERGED.title!));
+    const first = one(await h.run(), 'added');
+    assert.ok(first.brain && !('error' in first.brain) && first.brain.created);
+    const id = first.brain.thoughtId;
+    assert.equal((await readMeta(h.lib, 'W300')).brain?.thoughtId, id);
+    assert.deepEqual(brain.tagsOf(id), ['2021', 'Preprint', 'Verified']);
+    assert.equal(brain.attachments.filter((a) => a.location === 'abstract.md').length, 1);
+
+    // The published PDF: same thought, the Version tag follows.
+    await h.drop('published.pdf', journalPdf('10.5555/jsr.2022.7', MERGED.title!));
+    const r = one(await h.run(), 'replaced');
+    assert.ok(r.brain && !('error' in r.brain));
+    assert.equal(r.brain.thoughtId, id);
+    assert.ok(r.brain.changes.includes('took off the Preprint tag'));
+    assert.deepEqual(brain.tagsOf(id), ['2021', 'Published', 'Verified']);
+    assert.equal(brain.ofType('Publication').length, 1);
+
+    // The same PDF again: the library and the brain are both unchanged.
+    const writes = brain.client.usage.writes;
+    await h.drop('again.pdf', journalPdf('10.5555/jsr.2022.7', MERGED.title!));
+    const again = one(await h.run(), 'exists');
+    assert.deepEqual(again.brain, { key: 'W300', thoughtId: id, created: false, changes: [], warnings: [] });
+    assert.equal(brain.client.usage.writes, writes);
+    await rm(again.file); // `exists` leaves the PDF where it was
+
+    // TheBrain fails: the work is still added to the library, and the result says what happened.
+    h.ctx.brain = { syncWork: async () => Promise.reject(new Error('TheBrain said no')) };
+    await h.drop('journal.pdf', journalPdf('10.5555/jsr.2021.42', JOURNAL_ONLY.title!));
+    const failed = one(await h.run(), 'added');
+    assert.deepEqual(failed.brain, { error: 'TheBrain said no' });
+    assert.ok(existsSync(path.join(h.lib, 'data', 'meta', 'W200.json')));
+  } finally {
+    await h.cleanup();
+  }
 });

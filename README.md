@@ -11,10 +11,11 @@ identifying the paper, fetching open metadata, extracting the text and abstract,
 filing the PDF, and adding the thought and its links. You do the vetting: you
 choose every paper and download it yourself.
 
-> **Status:** phases 0–3 done (config, library folders, `pubkb doctor`,
+> **Status:** phases 0–4 done (config, library folders, `pubkb doctor`,
 > `pubkb serve` and `pubkb service` to run it at login on macOS, the OpenAlex
-> and arXiv clients and their caches, and `pubkb ingest`, which files PDFs
-> in the library but doesn't write to the brain yet). See [PLAN.md](PLAN.md).
+> and arXiv clients and their caches, `pubkb ingest`, which files PDFs in the
+> library and writes them to the brain, and `pubkb init` and `pubkb sync`).
+> Next is the MCP server. See [PLAN.md](PLAN.md).
 
 ## The three parts
 
@@ -105,8 +106,10 @@ PubKB is meant to work for anyone, starting from an empty folder.
    folders, but never the library folder itself.
 4. Choose a port in `pubkb.config.json`, or keep the default. It's permanent
    from this point on.
-5. *(Once built)* Run `pubkb init` to create the thought types, tags and link
-   types in the brain.
+5. Run `pubkb init` to create the thought types and tags in the brain. It
+   puts the four types (Publication, Person, Organization, Venue) under the
+   brain's home thought. (Link types come later: TheBrain's local API can't
+   create them yet.)
 6. Start `pubkb serve` and leave it running (Ctrl-C stops it; `--quiet` turns
    off the request log), or on macOS run `pubkb service install` once so it
    starts at every login (see below). Open `http://localhost:<port>/` to see
@@ -121,6 +124,7 @@ pubkb ingest                      # every PDF in the inbox
 pubkb ingest ~/Downloads/x.pdf    # one PDF; it's copied, and the original stays put
 pubkb ingest --json               # the results as JSON
 pubkb ingest ingest/review/x.pdf --id 10.1234/abcd   # file a reviewed PDF as this work
+pubkb ingest --no-brain           # the library only; pubkb sync writes the brain later
 ```
 
 For each PDF, ingest finds the paper's own DOI or arXiv ID on its first page
@@ -137,9 +141,36 @@ result:
   has a PDF of this work. It moves the PDF to `ingest/review/` with a note
   that lists the candidates. Choose one and run ingest again with `--id`.
 
-Ingest never downloads a PDF and doesn't write to the brain yet (phase 4). It
-needs `pdfinfo` (part of Poppler, like `pdftotext`). The details are in
-[docs/DATA-MODEL.md](docs/DATA-MODEL.md#ingest).
+After the library, ingest writes the work to the brain (`added`, `replaced`,
+and `exists` too, so a thought that fell behind catches up). If TheBrain isn't
+running, the library is still written, and the result says so.
+
+Ingest never downloads a PDF. It needs `pdfinfo` (part of Poppler, like
+`pdftotext`). The details are in [docs/DATA-MODEL.md](docs/DATA-MODEL.md#ingest).
+
+## Writing the brain
+
+```sh
+pubkb init                        # the thought types and tags (safe to repeat)
+pubkb sync                        # every work in the library
+pubkb sync W2741809807            # one work
+```
+
+Each work becomes a Publication thought with its tags (status, version, year),
+its URLs (local PDF, abstract and text; DOI, arXiv, OpenAlex), the arXiv
+abstract as a file when `publicAbstracts` is `arxiv-cc0`, and a `pubkb` block at
+the top of its note. Its authors, their institutions and its venue become
+Person, Organization and Venue thoughts linked above it, and papers in the
+library that cite each other are linked too. A sync is safe to repeat: a work
+that hasn't changed costs reads and no writes.
+
+pubkb finds thoughts by the ID in the meta file or by an identifier URL
+attached to them, never by name. It never renames a thought, never changes a
+type you chose, never touches a link you made, and never edits the note below
+the separator. The only things it removes are its own Status and Version
+tags, to change them: `Preprint` when the published PDF replaces a preprint's,
+and `Resolved` when a paper you'd only resolved gets its PDF. The details are in
+[docs/DATA-MODEL.md](docs/DATA-MODEL.md#writing-the-brain).
 
 ## Running `pubkb serve` at login (macOS)
 

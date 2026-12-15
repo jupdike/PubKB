@@ -23,10 +23,11 @@ Each phase ends with something that works on its own.
    `data/pdf/<key>.pdf`. When the match is uncertain, the PDF goes to
    `ingest/review/`. Abstracts come from the arXiv API (cached in
    `data/cache/arxiv/`) or are clipped from the PDF. See DATA-MODEL.md, "Ingest".
-4. **Brain writer.** `pubkb init` (types, tags, link types). Idempotent
-   create-or-upgrade for Publication, Person, Organization and Venue thoughts.
-   The `pubkb` note block. Local and public URL attachments, and the arXiv
-   abstract as a file attachment.
+4. ✅ **Brain writer.** `pubkb init` (types and tags) and `pubkb sync`.
+   Idempotent create-or-upgrade for Publication, Person, Organization and Venue
+   thoughts. The `pubkb` note block. Local and public URL attachments, and the
+   arXiv abstract as a file attachment. Ingest writes the brain after the
+   library. See DATA-MODEL.md, "Writing the brain".
 5. **MCP server.** The tools in `docs/MCP.md`, wired to the same core.
 6. **Fan-out.** `expand_references`, `expand_cited_by` (always with a limit),
    and `frontier` ranking.
@@ -70,6 +71,24 @@ Each phase ends with something that works on its own.
       PDF is kept in `ingest/review/`. Anything else (another arXiv revision,
       say) goes to review for the human.
 
+- [x] **Link types: wait for the API.** TheBrain's local API can't create
+      or list link types, so pubkb's links have no type and no name for now.
+      Which link is which follows from the types of its two thoughts
+      (Person → Publication is `Authored`, and so on), so the types can be set
+      on every existing link once the API has an endpoint for them.
+- [x] **Status and Version tags are pubkb's to change.** Changing one means
+      adding the new tag and taking the old one off, which is technically a
+      removal, but there's no other way to change a status. So when the
+      published PDF replaces a preprint's, `Preprint` comes off; when a stub
+      gets its PDF, `Resolved` comes off. These are the only removals pubkb
+      makes in the brain (CLAUDE.md, rule 10). Status only moves up on its own.
+- [x] **Ingest writes the brain.** After the library: for `added`,
+      `replaced` and `exists`. `pubkb sync` rewrites the brain from the meta
+      files, and `--no-brain` skips it.
+
 ## Open decisions
 
-None right now.
+- [ ] **Link types**, once TheBrain's local API can create them: name them
+      (`Cites`, `Authored`, `Affiliated`, `Published in`) and set them on the
+      existing links.
+

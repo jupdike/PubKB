@@ -19,7 +19,9 @@ export interface WorkMeta {
   year?: number;
   years?: Record<string, number>;
   authors?: { position?: number; name: string; openalex?: string; orcid?: string; institutions?: string[] }[];
-  venue?: { openalex?: string; name?: string; type?: string };
+  /** The authors' institutions by OpenAlex ID: names and ROR IDs for Organization thoughts. */
+  institutions?: Record<string, { name?: string; ror?: string }>;
+  venue?: { openalex?: string; name?: string; type?: string; issn_l?: string };
   references?: string[];
   pdf?: { file?: string; sha256?: string; source?: string; addedAt?: string; pages?: number };
   text?: { file?: string; status?: 'ok' | 'unavailable'; tool?: string; poppler?: string };

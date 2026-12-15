@@ -37,6 +37,7 @@ import { normalizeArxiv, normalizeDoi, normalizeOrcid, normalizeTitle, parseWork
 import { libraryPaths } from './library.ts';
 import { AliasIndex, listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
 import { isPreprintOnly, type OpenAlexClient, sharesAuthor, shortId, type Work } from './openalex.ts';
+import type { SyncResult } from './brain.ts';
 import { extractText, type PdfInfo, pdfInfo, popplerVersion } from './pdftotext.ts';
 
 export interface IngestContext {
@@ -45,8 +46,13 @@ export interface IngestContext {
   textExtraction: string;
   openalex: OpenAlexClient;
   arxiv: ArxivClient;
+  /** When given, each added, replaced or known work is written to the brain after the library. */
+  brain?: { syncWork(key: string): Promise<SyncResult> };
   now?: () => Date;
 }
+
+/** What writing a work to the brain did, or why it couldn't. The library is written either way. */
+export type BrainOutcome = SyncResult | { error: string };
 
 export interface IngestOptions {
   /** The human's choice of identifier (W-id, DOI or arXiv ID), for a PDF that went to review. */
@@ -80,8 +86,9 @@ export type IngestResult =
       /** False when the source was outside the inbox: it's copied, never removed. */
       sourceRemoved: boolean;
       warnings: string[];
+      brain?: BrainOutcome;
     }
-  | { result: 'exists'; file: string; key: string }
+  | { result: 'exists'; file: string; key: string; brain?: BrainOutcome }
   | {
       result: 'review';
       file: string;
@@ -109,11 +116,22 @@ export async function ingest(target: string | undefined, ctx: IngestContext, opt
   if (opts.id && files.length !== 1) throw new Error('--id names one work, so give it one PDF.');
   const results: IngestResult[] = [];
   for (const file of files) {
+    let r: IngestResult;
     try {
-      results.push(await ingestFile(file, ctx, opts));
+      r = await ingestFile(file, ctx, opts);
     } catch (err) {
-      results.push({ result: 'error', file, message: (err as Error).message });
+      r = { result: 'error', file, message: (err as Error).message };
     }
+    // The brain comes after the library is committed, so a brain failure loses nothing:
+    // `pubkb sync` (or the next ingest of the same PDF) finishes the job.
+    if (ctx.brain && (r.result === 'added' || r.result === 'replaced' || r.result === 'exists')) {
+      try {
+        r.brain = await ctx.brain.syncWork(r.key);
+      } catch (err) {
+        r.brain = { error: (err as Error).message };
+      }
+    }
+    results.push(r);
   }
   return results;
 }
@@ -434,18 +452,7 @@ export function buildMeta(m: MetaInput): WorkMeta {
     title: titleOf(w),
     ...(yearValues.length ? { year: Math.min(...yearValues) } : {}),
     years,
-    authors: (w.authorships ?? []).map((a, i) => {
-      const orcid = a.author.orcid ? normalizeOrcid(a.author.orcid) : undefined;
-      const institutions = (a.institutions ?? []).map((x) => x.id && shortId(x.id)).filter((x): x is string => Boolean(x));
-      return {
-        position: i + 1,
-        name: a.author.display_name ?? a.raw_author_name ?? '',
-        ...(a.author.id ? { openalex: shortId(a.author.id) } : {}),
-        ...(orcid ? { orcid } : {}),
-        ...(institutions.length ? { institutions } : {}),
-      };
-    }),
-    ...(venue ? { venue } : {}),
+    ...workParties(w),
     references,
     pdf: { file: file('pdf', 'pdf'), sha256: m.pdf.sha256, source: m.pdf.source, addedAt: m.pdf.addedAt, ...(m.pdf.pages ? { pages: m.pdf.pages } : {}) },
     text: {
@@ -461,6 +468,38 @@ export function buildMeta(m: MetaInput): WorkMeta {
 }
 
 /**
+ * The authors, their institutions and the venue, as the meta file records them: everything the brain
+ * needs for Person, Organization and Venue thoughts, so it can be rebuilt from the meta files alone.
+ */
+export function workParties(w: Work): Pick<WorkMeta, 'authors' | 'institutions' | 'venue'> {
+  const institutions: NonNullable<WorkMeta['institutions']> = {};
+  const authors = (w.authorships ?? []).map((a, i) => {
+    const orcid = a.author.orcid ? normalizeOrcid(a.author.orcid) : undefined;
+    const ids: string[] = [];
+    for (const x of a.institutions ?? []) {
+      if (!x.id) continue;
+      const id = shortId(x.id);
+      ids.push(id);
+      institutions[id] ??= { ...(x.display_name ? { name: x.display_name } : {}), ...(x.ror ? { ror: shortRor(x.ror) } : {}) };
+    }
+    return {
+      position: i + 1,
+      name: a.author.display_name ?? a.raw_author_name ?? '',
+      ...(a.author.id ? { openalex: shortId(a.author.id) } : {}),
+      ...(orcid ? { orcid } : {}),
+      ...(ids.length ? { institutions: ids } : {}),
+    };
+  });
+  const venue = venueOf(w);
+  return { authors, ...(Object.keys(institutions).length ? { institutions } : {}), ...(venue ? { venue } : {}) };
+}
+
+/** A ROR ID without its https://ror.org/ prefix. */
+function shortRor(ror: string): string {
+  return ror.replace(/^https?:\/\/ror\.org\//i, '');
+}
+
+/**
  * The journal or conference, only when it has an OpenAlex source ID and isn't a repository such as arXiv.
  * Looks at the primary location, then published locations, then the location of the work's own DOI
  * (OpenAlex doesn't always mark that one published: LIPIcs papers, for one).
@@ -472,7 +511,12 @@ function venueOf(w: Work): WorkMeta['venue'] | undefined {
   for (const l of locations) {
     const s = l?.source;
     if (!s?.id || s.type === 'repository' || s.is_preprint_repository) continue;
-    return { openalex: shortId(s.id), ...(s.display_name ? { name: s.display_name } : {}), ...(s.type ? { type: s.type } : {}) };
+    return {
+      openalex: shortId(s.id),
+      ...(s.display_name ? { name: s.display_name } : {}),
+      ...(s.type ? { type: s.type } : {}),
+      ...(s.issn_l ? { issn_l: s.issn_l } : {}),
+    };
   }
   return undefined;
 }
