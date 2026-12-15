@@ -30,7 +30,8 @@ All of these share `src/core/`.
 - `pubkb service install|uninstall|restart|status` — macOS: runs `pubkb serve`
   at login as a launchd user agent. The plist is written to
   `~/Library/LaunchAgents/` at install time and never committed.
-- `pubkb mcp` — MCP server over stdio (phase 5, not built yet).
+- `pubkb mcp` — MCP server over stdio (`src/mcp.ts`, tools in `src/tools.ts`).
+  Stdout is the protocol's alone: log to stderr.
 - `pubkb init` — creates the thought types and tags in the brain named in
   `pubkb-brain.txt`, with the types under its home thought. (Link types wait for TheBrain's local API; see PLAN.md.)
 - `pubkb ingest [path]` — the same pipeline as the MCP tool, run from the shell.

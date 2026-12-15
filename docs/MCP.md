@@ -13,23 +13,35 @@ TheBrain MCP server. Agents can use both servers side by side.
 
 ## Setup (Claude Code)
 
-Project-scoped `.mcp.json` in any repo that should have access. Use absolute
-paths:
+Register the server in any repo that should have access, with a project-scoped
+`.mcp.json` and an absolute path. Node 22.18+ runs `src/cli.ts` as it is, so no
+build is needed (or point at `dist/cli.js` after `npm run build`):
 
 ```json
 {
   "mcpServers": {
     "pubkb": {
       "command": "node",
-      "args": ["/ABSOLUTE/PATH/TO/PubKB/dist/cli.js", "mcp"]
+      "args": ["/ABSOLUTE/PATH/TO/PubKB/src/cli.ts", "mcp"]
     }
   }
 }
 ```
 
+A `.mcp.json` with an absolute path is personal: don't commit it. In the PubKB
+repo itself it's git-ignored. Or skip the file and run, once per repo:
+
+```sh
+claude mcp add --scope local pubkb -- node /ABSOLUTE/PATH/TO/PubKB/src/cli.ts mcp
+```
+
+Claude Code asks you to approve a project's `.mcp.json` servers the first time,
+and loads them when a session starts, so start a new session after adding it.
+
 `pubkb mcp` reads `pubkb.config.json`, `pubkb-brain.txt` and `.env` from the
 PubKB repo, so the calling repo needs no keys of its own. Set up TheBrain's MCP
-server by following TheBrain's documentation.
+server by following TheBrain's documentation. The server speaks only the
+protocol on stdout; its log lines go to stderr.
 
 `pubkb serve` (the HTTP server) is a separate, long-running process. It's
 needed for clicking local links in TheBrain, but **not** for the MCP tools,
@@ -39,30 +51,42 @@ which read the library directly.
 
 Every tool accepts a **work reference**: a work key, an OpenAlex W-id, a DOI,
 `arXiv:<id>`, or a TheBrain thought ID. Tools return JSON and include
-`thoughtId` and `key` when known.
+`thoughtId` and `key` when known. A stub (a work with no PDF) has no `key`.
+
+A reference resolves through the library's meta files first: the key and its
+aliases, the DOI and arXiv ID, `brain.thoughtId`, and DOIs and arXiv IDs the
+OpenAlex cache maps to a W-id. Then through the brain: a thought ID directly,
+anything else by the identifier URL attached to a thought (`https://openalex.org/W…`,
+`https://doi.org/…`, `https://arxiv.org/abs/…`). Never by name. Two works or
+thoughts that match one reference are an error, not a guess. A thought that
+isn't a Publication isn't a work.
+
+Every result has a `usage` object: OpenAlex calls, cache hits and dollars spent;
+arXiv calls; TheBrain reads and writes. The write tools run one at a time, so two
+quick calls can't both make a thought.
 
 ### Read
 
 | Tool | Args | Returns |
 |---|---|---|
-| `pubkb_find` | `query`, `status?`, `year?` | Matching works (ID lookup first, then title) |
-| `pubkb_get` | `work` | Meta, status, tags, parents and children counts, local and public URLs |
-| `pubkb_read_abstract` | `work` | Abstract Markdown plus its source |
-| `pubkb_read_text` | `work`, `offset?`, `limit?` | A chunk of the extracted text, plus `pdfPath` for page-image reading |
-| `pubkb_references` | `work`, `status?` | Works this one cites, with their status |
-| `pubkb_cited_by` | `work`, `scope: "brain" \| "openalex"`, `limit` | Works citing this one |
-| `pubkb_frontier` | `n`, `near?` | Resolved (not Verified) works ranked by how many Verified works cite them, with open-access locations |
+| `pubkb_find` | `query`, `status?`, `year?`, `limit?` (default 20) | Matching works. An identifier is looked up exactly (see above). Anything else is a title: it matches the library's titles (exact, containing the query, or containing all its words), then TheBrain's search adds stubs. That search lags new thoughts by up to 15 s, which the result's `note` says; a stub's identifier finds it at once. No OpenAlex calls. |
+| `pubkb_get` | `work` | Meta (library works), status, tags, parents, children and jumps counts, local URLs (only for files the library has) and public URLs, and `pdfPath` |
+| `pubkb_read_abstract` | `work` | Abstract Markdown plus its `source` (`arxiv` or `pdf`) and whether it's `public`. For a stub with an arXiv ID, arXiv's abstract (cached in `data/cache/arxiv/`) |
+| `pubkb_read_text` | `work`, `offset?`, `limit?` | A chunk of the extracted text, in characters (default 20 000, at most 100 000), with `nextOffset` (`null` at the end), the pages it spans, and `pdfPath` for page-image reading. Pages are separated by form feeds. A scanned PDF has `status: "unavailable"` and no text |
+| `pubkb_references` | `work`, `status?` | Works this one cites, each with its status: `verified` (the library has it), `resolved` or `unresolved` (a stub's tag), or `absent`. Titles the library and the brain lack come from the OpenAlex cache, or one filter call per 100 W-ids ($0.0001). A stub's references come from its OpenAlex record (free) |
+| `pubkb_cited_by` | `work`, `scope: "brain" \| "openalex"`, `limit` (required, 1–200) | Works citing this one. `brain`: its Publication children (free). `openalex`: one filter call ($0.0001), most cited first, cached; `count` is OpenAlex's total, which may be more than were returned |
+| `pubkb_frontier` | `n`, `near?` | Phase 6. Resolved (not Verified) works ranked by how many Verified works cite them, with open-access locations |
 
 ### Write (idempotent, never destructive)
 
 | Tool | Args | Does |
 |---|---|---|
-| `pubkb_ingest` | `path?` (file or folder; default: the inbox), `id?` (the work, for a PDF in review) | Full pipeline, the brain included. Returns one result per file: `added`, `replaced` (published PDF replaced a preprint), `upgraded`, `exists`, `review` or `error`; the first three also say what was written to the brain, or why it couldn't be. See DATA-MODEL.md, "Ingest" |
-| `pubkb_add` | `identifier` (DOI, arXiv ID, W-id, or title) | Creates a Resolved stub. Title input returns candidates; nothing is created until one is chosen |
-| `pubkb_expand_references` | `work` | Adds the work's references as parents, creating stubs as needed |
-| `pubkb_expand_cited_by` | `work`, `limit` (required) | Adds citing works as children |
-| `pubkb_link_same_work` | `a`, `b` | `Same work` jump link |
-| `pubkb_verify_person` | `person`, `orcid` | Records the ORCID and tags the Person Verified |
+| `pubkb_ingest` | `path?` (file or folder; default: the inbox; a relative path is taken from the library folder), `id?` (the work, for a PDF in review) | Full pipeline, the brain included. Returns one result per file: `added`, `replaced` (published PDF replaced a preprint), `upgraded` (a Resolved stub became Verified), `exists`, `review` or `error`; the first four also say what was written to the brain, or why it couldn't be. See DATA-MODEL.md, "Ingest" |
+| `pubkb_add` | `identifier` (DOI, arXiv ID, W-id, or title) | Creates a Resolved stub (DATA-MODEL.md, "Stubs") and returns `openAccess`: where open-access copies are, best first. pubkb never downloads them. Result `created`, or `exists` (with the thought, and `key` if the library has it) when a thought or meta file already has the work. A title search ($0.001) returns `candidates` and creates nothing until one is chosen; so does a preprint with several published versions |
+| `pubkb_expand_references` | `work` | Phase 6. Adds the work's references as parents, creating stubs as needed |
+| `pubkb_expand_cited_by` | `work`, `limit` (required) | Phase 6. Adds citing works as children |
+| `pubkb_link_same_work` | `a`, `b` | `Same work` jump link between two Publication thoughts. `linked`, `exists`, or `refused`: TheBrain allows one link between two thoughts, so a pair already linked as parent and child (Cites) keeps that link |
+| `pubkb_verify_person` | `person` (thought ID or OpenAlex author ID, never a name), `orcid` | Records the ORCID as a URL attachment and in the note block, and tags the Person Verified. `refused`, changing nothing, when the thought already has a different ORCID, another thought has this one, or OpenAlex lists a different ORCID for the person's author ID (a free lookup) |
 
 ## Snippet for other repos' CLAUDE.md
 

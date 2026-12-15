@@ -152,8 +152,9 @@ Fields worth explaining:
   ingest) right after the thought is created. Like `pdf.source`, it's personal.
 
 Resolved and Unresolved stubs (papers with no PDF) have no meta file. They exist
-only in the brain, with their identifiers in the `pubkb` note block. A stub gets
-a meta file when it's promoted to Verified.
+only in the brain, with their identifiers in the `pubkb` note block and as URL
+attachments (see "Stubs" below). A stub gets a meta file when its PDF is
+ingested, which promotes it to Verified.
 
 ## Ingest
 
@@ -168,7 +169,7 @@ inbox (not its `review/` folder). Each PDF gets one result:
 | `exists` | A meta file already records this SHA-256. The library is unchanged, and the file stays where it was. |
 | `review` | Moved to `ingest/review/` with a `.md` note giving the reason, the identifiers found and the candidates. Nothing in `data/` changed. |
 | `error` | Not a PDF, an API failure, and so on. Nothing moved. |
-| `upgraded` | Phase 5: a Resolved stub in the brain became Verified. |
+| `upgraded` | Added to the library, as for `added`, and the brain already had a Resolved (or Unresolved) stub for the work: that thought became Verified. Its Status tag changed, and nothing else about it did. |
 
 `added`, `replaced` and `exists` are then written to the brain (see "Writing
 the brain"), and the result says what changed there or why it couldn't. The
@@ -288,7 +289,7 @@ types of its two thoughts, so it can be set later on every existing link.
 | `Authored` | Person → Publication | Person → Publication | Author position recorded in the note's `pubkb` block. |
 | `Affiliated` | Organization → Publication | Organization → Publication | Affiliations belong to authorships, not to people permanently. |
 | `Published in` | Venue → Publication | Publication → Venue | The published version's venue. |
-| `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. |
+| `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. Made by `pubkb_link_same_work`, never over a link the two thoughts already have. |
 | `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. |
 
 `pubkb init` creates the thought types and the fixed tags, and links each type
@@ -386,6 +387,11 @@ replaces a preprint's, `Preprint` comes off, and when a work moves up to
 Status only moves up on its own: if the thought already has a higher status
 than the meta file, pubkb leaves it and warns.
 
+**A stub that gets its PDF.** Ingest finds it by its identifier URLs like any
+other thought, so the work keeps its thought: `Verified` goes on, `Resolved`
+comes off, and the ingest result is `upgraded` (the sync result says
+`upgradedFrom`).
+
 **Limits.** Person thoughts for the first 50 authors of a work (a warning names
 the rest). A Person needs an ORCID or an OpenAlex author ID; `Verified` when
 there's an ORCID. An Organization needs an OpenAlex institution ID;
@@ -399,6 +405,36 @@ doesn't lag) before it trusts a list. The file isn't tracked by git, and it can
 be rebuilt from the brain: delete it and run `pubkb init`. If the brain has two
 types with one name and the file doesn't say which, pubkb stops and asks the
 human to delete one; `pubkb doctor` reports such duplicates.
+
+## Stubs
+
+`pubkb_add` makes a **Resolved stub**: a Publication thought for a work that has
+an OpenAlex record but no PDF in the library. It is made from the OpenAlex
+record alone, with the key the work will have (the version policy in "Work
+keys" applies, so a preprint with a separate published record is stubbed under
+the published W-id, with the preprint's as an alias). It has:
+
+- the title as its name, and the type Publication;
+- the tags `Resolved` and the year (the earliest of its records' years);
+- URL attachments `OpenAlex`, `DOI` and `arXiv`, which is how pubkb finds it again
+  (the OpenAlex one goes on first, right after the thought is made);
+- a `pubkb` block with `status: resolved`, `doi`, `arxiv`, `openalex`, `aliases`
+  and `year`, and no `key`, since the library has no files for it;
+- `Cites` links to and from works the library has: those it cites are its
+  parents, those citing it its children.
+
+It gets no Person, Organization or Venue links and no local URLs. Adding a work
+the library or the brain already has changes nothing and reports the thought.
+A thought pubkb started but didn't finish (no Status tag yet) is finished on the
+next add. Unresolved stubs, from a raw citation string, come with fan-out
+(PLAN.md, phase 6).
+
+**People.** `pubkb_verify_person` records an ORCID the human (or the agent, with
+the human) has confirmed: an `ORCID` URL attachment, an `orcid` line on top of
+the Person's block, and the `Verified` tag. It refuses, changing nothing, when
+the thought already carries a different ORCID, when another thought carries
+this one (rule 7: the human merges people), or when OpenAlex lists a different
+ORCID for one of the person's author IDs.
 
 ## Status lifecycle
 

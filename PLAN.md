@@ -28,7 +28,10 @@ Each phase ends with something that works on its own.
    thoughts. The `pubkb` note block. Local and public URL attachments, and the
    arXiv abstract as a file attachment. Ingest writes the brain after the
    library. See DATA-MODEL.md, "Writing the brain".
-5. **MCP server.** The tools in `docs/MCP.md`, wired to the same core.
+5. ✅ **MCP server.** The tools in `docs/MCP.md` (all but fan-out), wired to
+   the same core: one resolver for work references (`src/core/works.ts`),
+   Resolved stubs, `upgraded` when a stub's PDF arrives, `Same work` links and
+   ORCID verification.
 6. **Fan-out.** `expand_references`, `expand_cited_by` (always with a limit),
    and `frontier` ranking.
 7. **Bootstrap.** Ingest the existing 45 PDFs and the other folders. Retire the
@@ -85,6 +88,24 @@ Each phase ends with something that works on its own.
 - [x] **Ingest writes the brain.** After the library: for `added`,
       `replaced` and `exists`. `pubkb sync` rewrites the brain from the meta
       files, and `--no-brain` skips it.
+
+- [x] **`pubkb_find` and the search lag.** Identifiers are looked up exactly
+      (meta files, then identifier URLs in the brain). A title matches the
+      library's titles, then TheBrain's search adds stubs, and the result
+      notes that the search lags new thoughts by up to 15 s. No OpenAlex.
+- [x] **`pubkb_cited_by` with `scope: "openalex"`:** one filter call
+      ($0.0001), `limit` 1–200, most cited first, cached; the result gives
+      OpenAlex's total. `pubkb_references` may fetch titles it lacks in
+      batches of 100 ($0.0001 each). Costs are in every result's `usage`.
+- [x] **`pubkb_verify_person` on a disagreement** refuses and changes
+      nothing: a different ORCID already on the thought, this ORCID on
+      another thought, or a different ORCID in OpenAlex for the person's
+      author ID. The human sorts it out in TheBrain.
+- [x] **`.mcp.json`: local and git-ignored.** It holds an absolute path, so
+      it's never committed; docs/MCP.md has the template and `claude mcp add`.
+- [x] **MCP plumbing:** the SDK's low-level `Server` with plain JSON Schemas,
+      since its `McpServer` wants zod schemas and zod would be a second
+      dependency. The write tools run one at a time in the server.
 
 ## Open decisions
 

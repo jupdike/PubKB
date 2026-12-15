@@ -21,12 +21,16 @@ import { workParties } from './ingest.ts';
 import { listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
 import type { OpenAlexClient } from './openalex.ts';
 import { writeJsonAtomic } from './fsutil.ts';
+import { normalizeOrcid } from './ids.ts';
 import { type Attachment, Relation, type TheBrainClient, type Thought, type ThoughtGraph, ThoughtKind } from './thebrain.ts';
 import { localWorkUrls, publicWorkUrls } from './urls.ts';
 
 export const TYPES = ['Publication', 'Person', 'Organization', 'Venue'] as const;
 export type TypeName = (typeof TYPES)[number];
 export const BASE_TAGS = ['Verified', 'Resolved', 'Unresolved', 'Preprint', 'Published', 'Journal', 'Conference'] as const;
+/** A Publication's Status tags, lowest first. Status only moves up on its own. */
+export const STATUS_TAGS = ['Unresolved', 'Resolved', 'Verified'] as const;
+export type StatusTag = (typeof STATUS_TAGS)[number];
 
 /** Person thoughts are made for at most this many authors of one work, in author order. */
 export const MAX_AUTHORS = 50;
@@ -51,6 +55,39 @@ export interface SyncResult {
   /** What this sync changed, in order. Empty when the brain was already up to date. */
   changes: string[];
   warnings: string[];
+  /** Set when an existing stub moved up to Verified: the status tag that came off. */
+  upgradedFrom?: 'Resolved' | 'Unresolved';
+}
+
+export interface StubSpec {
+  title: string;
+  /** `openalex` is the work's key-to-be: the published version's W-id. */
+  ids: { openalex: string; doi?: string; arxiv?: string };
+  /** Other W-ids of the work (a separate preprint record). */
+  aliases?: string[];
+  year?: number;
+  /** W-ids the work cites: those the library has get a Cites link. */
+  references?: string[];
+}
+
+export interface StubResult {
+  thoughtId: string;
+  /** False when a thought already carried one of the work's identifiers. */
+  created: boolean;
+  /** The thought's Status tag. */
+  status?: StatusTag;
+  changes: string[];
+  warnings: string[];
+}
+
+export interface VerifyPersonResult {
+  result: 'verified' | 'exists' | 'refused';
+  thoughtId: string;
+  orcid: string;
+  reason?: string;
+  /** The ORCIDs the thought carries, when one differs. */
+  orcids?: string[];
+  changes: string[];
 }
 
 export interface BrainWriterOptions {
@@ -99,6 +136,16 @@ export class BrainWriter {
 
   get client(): TheBrainClient {
     return this.#c;
+  }
+
+  get brainId(): string {
+    return this.#b;
+  }
+
+  /** The IDs of the four types, making any the brain doesn't have yet. */
+  async typeIds(): Promise<Record<TypeName, string>> {
+    await this.#loadTypes();
+    return { ...this.#types! };
   }
 
   /** Creates the thought types and the fixed tags the brain doesn't have yet. Year tags are made as needed. */
@@ -200,27 +247,31 @@ export class BrainWriter {
 
     // A tag comes off only to change a Status or Version: tags allow no other way to say it
     // (CLAUDE.md, rule 10). The tag itself stays in the brain; only its link to this thought goes.
-    const untagged = async (name: string) => {
+    const untagged = async (name: string): Promise<boolean> => {
       const tagId = this.#tags!.get(name.toLowerCase());
-      if (!tagId || !tagIds.has(tagId)) return;
+      if (!tagId || !tagIds.has(tagId)) return false;
       const link =
         (graph.links ?? []).find((l) => (l.thoughtIdA === id && l.thoughtIdB === tagId) || (l.thoughtIdA === tagId && l.thoughtIdB === id)) ??
         (await this.#c.getLink(this.#b, id!, tagId));
-      if (!link) return;
+      if (!link) return false;
       await this.#c.deleteLink(this.#b, link.id);
       tagIds.delete(tagId);
       changes.push(`took off the ${name} tag`);
+      return true;
     };
 
     // Status only moves up on its own: the new tag goes on and the lower ones come off.
     // A higher status than the meta file's is the human's doing, and stays.
-    const STATUS = ['Unresolved', 'Resolved', 'Verified'];
-    const status = { verified: 'Verified', resolved: 'Resolved', unresolved: 'Unresolved' }[meta.status ?? 'verified'];
-    const higher = STATUS.slice(STATUS.indexOf(status) + 1).find((s) => tagIds.has(this.#tags!.get(s.toLowerCase()) ?? ''));
+    const status = { verified: 'Verified', resolved: 'Resolved', unresolved: 'Unresolved' }[meta.status ?? 'verified'] as StatusTag;
+    const higher = STATUS_TAGS.slice(STATUS_TAGS.indexOf(status) + 1).find((s) => tagIds.has(this.#tags!.get(s.toLowerCase()) ?? ''));
+    let upgradedFrom: SyncResult['upgradedFrom'];
     if (higher) warnings.push(`the thought is tagged ${higher}, above the library's ${status}; left as it is`);
     else {
       await tagged(status);
-      for (const lower of STATUS.slice(0, STATUS.indexOf(status))) await untagged(lower);
+      // Lowest first, so upgradedFrom ends as the highest status that came off.
+      for (const lower of STATUS_TAGS.slice(0, STATUS_TAGS.indexOf(status))) {
+        if ((await untagged(lower)) && !created) upgradedFrom = lower as SyncResult['upgradedFrom'];
+      }
     }
     // Version follows the PDF on disk, both ways.
     if (meta.version) {
@@ -340,7 +391,158 @@ export class BrainWriter {
       changes.push(`link cited by ${ckey}`);
     }
 
-    return { key: meta.key, thoughtId: id, created, changes, warnings };
+    return { key: meta.key, thoughtId: id, created, changes, warnings, ...(upgradedFrom ? { upgradedFrom } : {}) };
+  }
+
+  // ---- Stubs, Same work, ORCIDs (the MCP write tools) ---------------------------
+
+  /**
+   * A Resolved stub: a Publication thought for a work with no PDF, which exists only in the brain
+   * (no meta file). It carries the work's identifiers as URL attachments, which is how it's found
+   * again, and in its note's pubkb block. A thought that already carries one of them is reported,
+   * not changed; one that pubkb started and didn't finish (no Status tag yet) is finished.
+   */
+  async addStub(spec: StubSpec): Promise<StubResult> {
+    await this.#loadTypes();
+    await this.#loadTags();
+    const changes: string[] = [];
+    const warnings: string[] = [];
+    const pub = publicWorkUrls(spec.ids);
+    const keys = [spec.ids.openalex, ...(spec.aliases ?? [])];
+    const found = await this.#findOne([...keys.map((k) => `https://openalex.org/${k}`), pub.doi, pub.arxiv].filter((u): u is string => Boolean(u)));
+    if (found.ambiguous) {
+      throw new BrainError(`several thoughts carry ${found.url}: ${found.ids.join(', ')}. Merge them in TheBrain, then add it again.`);
+    }
+    let id = found.id;
+    let created = false;
+    if (id) {
+      const status = statusOf(await this.#c.getGraph(this.#b, id));
+      if (status) return { thoughtId: id, created: false, status, changes, warnings };
+    } else {
+      id = await this.#c.createThought(this.#b, { name: spec.title || spec.ids.openalex, kind: ThoughtKind.Normal, typeId: this.#types!.Publication });
+      created = true;
+      changes.push('created the Publication thought');
+      // The identity URL first, so a second call finds this thought even if the rest fails.
+      if (pub.openalex) await this.#c.addUrl(this.#b, id, pub.openalex, 'OpenAlex');
+    }
+
+    const graph = await this.#c.getGraph(this.#b, id);
+    const near = neighbours(graph);
+    const tagIds = new Set((graph.tags ?? []).map((t) => t.id));
+    if (!graph.type) {
+      await this.#c.createLink(this.#b, { thoughtIdA: id, thoughtIdB: this.#types!.Publication, relation: Relation.Parent });
+      changes.push('type Publication');
+    }
+    for (const name of ['Resolved', ...(spec.year ? [String(spec.year)] : [])]) {
+      const tagId = await this.#tag(name);
+      if (tagIds.has(tagId)) continue;
+      await this.#c.createLink(this.#b, { thoughtIdA: id, thoughtIdB: tagId, relation: Relation.Parent });
+      changes.push(`tag ${name}`);
+    }
+    for (const u of [
+      { name: 'DOI', url: pub.doi },
+      { name: 'arXiv', url: pub.arxiv },
+      { name: 'OpenAlex', url: pub.openalex },
+    ]) {
+      if (!u.url || hasUrl(graph.attachments, u.url)) continue;
+      if (await this.#c.addUrl(this.#b, id, u.url, u.name)) changes.push(`attachment ${u.name}`);
+    }
+    if (await this.#writeBlock(id, stubBlock(spec))) changes.push('note');
+
+    // Cites, with the works the library has: the cited work is the parent.
+    const lib = await this.#libraryIndex();
+    const self = new Set(keys);
+    const link = async (parent: string, child: string, what: string) => {
+      const other = parent === id ? child : parent;
+      if (near.has(other) || other === id) return;
+      await this.#c.createLink(this.#b, { thoughtIdA: parent, thoughtIdB: child, relation: Relation.Child });
+      near.add(other);
+      changes.push(`link ${what}`);
+    };
+    for (const ref of spec.references ?? []) {
+      const rid = lib.get(ref)?.thoughtId;
+      if (rid) await link(rid, id, `Cites ${ref}`);
+    }
+    for (const e of new Set(lib.values())) {
+      if (e.thoughtId && !self.has(e.key) && e.references.some((r) => self.has(r))) await link(id, e.thoughtId, `cited by ${e.key}`);
+    }
+    return { thoughtId: id, created, status: 'Resolved', changes, warnings };
+  }
+
+  /**
+   * A `Same work` link: a jump between two Publication thoughts (links have no name or type yet).
+   * Two thoughts can have only one link, and posting a pair that has one would change it, so a
+   * pair already linked another way is left alone and reported.
+   */
+  async linkSameWork(a: string, b: string): Promise<{ result: 'linked' | 'exists' | 'refused'; reason?: string }> {
+    if (a === b) return { result: 'refused', reason: 'both references name the same thought' };
+    const types = await this.typeIds();
+    const [ga, gb] = [await this.#c.getGraph(this.#b, a), await this.#c.getGraph(this.#b, b)];
+    for (const g of [ga, gb]) {
+      if (g.type?.id !== types.Publication) {
+        return { result: 'refused', reason: `${g.activeThought.name ?? g.activeThought.id} (${g.activeThought.id}) isn't a Publication thought` };
+      }
+    }
+    const existing =
+      (ga.links ?? []).find((l) => (l.thoughtIdA === a && l.thoughtIdB === b) || (l.thoughtIdA === b && l.thoughtIdB === a)) ??
+      (await this.#c.getLink(this.#b, a, b));
+    if (existing?.relation === Relation.Jump) return { result: 'exists' };
+    if (existing) {
+      return {
+        result: 'refused',
+        reason: 'the two thoughts are already linked as parent and child (Cites, say), and TheBrain allows one link between two thoughts. pubkb leaves that link as it is.',
+      };
+    }
+    await this.#c.createLink(this.#b, { thoughtIdA: a, thoughtIdB: b, relation: Relation.Jump });
+    return { result: 'linked' };
+  }
+
+  /**
+   * Records a confirmed ORCID on a Person thought and tags it Verified. Refuses, changing nothing,
+   * when the thought isn't a Person, when it already carries a different ORCID, or when another
+   * thought carries this one: two records of one person are for the human to merge (CLAUDE.md, rule 7).
+   */
+  async verifyPerson(id: string, orcid: string): Promise<VerifyPersonResult> {
+    const types = await this.typeIds();
+    await this.#loadTags();
+    const graph = await this.#c.getGraph(this.#b, id);
+    const base = { thoughtId: id, orcid };
+    if (graph.type?.id !== types.Person) {
+      return { ...base, result: 'refused', reason: `${graph.activeThought.name ?? id} isn't a Person thought`, changes: [] };
+    }
+    const url = `https://orcid.org/${orcid}`;
+    const held = orcidsOf(graph.attachments);
+    const different = held.filter((o) => o !== orcid);
+    if (different.length) {
+      return {
+        ...base,
+        result: 'refused',
+        reason: `the thought already carries a different ORCID (${different.join(', ')}). pubkb won't choose between them; fix it in TheBrain.`,
+        orcids: held,
+        changes: [],
+      };
+    }
+    const others = (await this.#idsByUrl(url)).filter((x) => x !== id);
+    if (others.length) {
+      return {
+        ...base,
+        result: 'refused',
+        reason: `another thought carries this ORCID (${others.join(', ')}). If they're one person, merge them in TheBrain.`,
+        changes: [],
+      };
+    }
+    const changes: string[] = [];
+    if (!held.includes(orcid) && (await this.#c.addUrl(this.#b, id, url, 'ORCID'))) changes.push('attachment ORCID');
+    const verified = await this.#tag('Verified');
+    if (!(graph.tags ?? []).some((t) => t.id === verified)) {
+      await this.#c.createLink(this.#b, { thoughtIdA: id, thoughtIdB: verified, relation: Relation.Parent });
+      changes.push('tag Verified');
+    }
+    const fields = parseBlock(pubkbBlockOf(await this.#c.getNoteMarkdown(this.#b, id)) ?? '');
+    delete fields.orcid;
+    const block = entityBlock({ orcid, ...fields });
+    if (await this.#writeBlock(id, block)) changes.push('note');
+    return { ...base, result: changes.length ? 'verified' : 'exists', changes };
   }
 
   // ---- Entities: Person, Organization, Venue ---------------------------------
@@ -621,6 +823,46 @@ export function publicationBlock(meta: WorkMeta): string {
     venue: meta.venue?.openalex,
     authors: authors.length ? authors.join(', ') : undefined,
   });
+}
+
+/** A stub's block: no `key`, since a stub has no meta file and no files in the library. */
+export function stubBlock(spec: StubSpec): string {
+  return entityBlock({
+    status: 'resolved',
+    doi: spec.ids.doi,
+    arxiv: spec.ids.arxiv,
+    openalex: spec.ids.openalex,
+    aliases: spec.aliases?.length ? spec.aliases.join(', ') : undefined,
+    year: spec.year ? String(spec.year) : undefined,
+  });
+}
+
+/** A pubkb block's `name: value` lines, in order. */
+export function parseBlock(block: string): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const line of block.split('\n')) {
+    const m = /^\s*([A-Za-z_]+)\s*:\s*(.*?)\s*$/.exec(line);
+    if (m && m[2]) fields[m[1]!] = m[2];
+  }
+  return fields;
+}
+
+/** The thought's highest Status tag. */
+export function statusOf(graph: ThoughtGraph): StatusTag | undefined {
+  const names = new Set((graph.tags ?? []).map((t) => t.name?.trim().toLowerCase()));
+  return [...STATUS_TAGS].reverse().find((s) => names.has(s.toLowerCase()));
+}
+
+/** The ORCID iDs among a thought's URL attachments. */
+export function orcidsOf(attachments: Attachment[] | undefined): string[] {
+  const out = new Set<string>();
+  for (const a of attachments ?? []) {
+    if (a.location && /orcid\.org\//i.test(a.location)) {
+      const o = normalizeOrcid(a.location.replace(/^(?!https?:\/\/)/i, 'https://'));
+      if (o) out.add(o);
+    }
+  }
+  return [...out];
 }
 
 function entityBlock(fields: Record<string, string | undefined>): string {

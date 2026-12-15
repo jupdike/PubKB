@@ -32,6 +32,7 @@ Commands:
   sync [key...] [--json]
                     Write works from the library to the brain (default:
                     all of them). Safe to repeat: unchanged works write nothing.
+  mcp               The MCP server, over stdio (see docs/MCP.md).
   service <action>  macOS: run pubkb serve at login (launchd user agent).
     install [--node <path>] [--print]   write the plist and load it
                                         (--print: show the plist, change nothing)
@@ -39,7 +40,7 @@ Commands:
     restart                             restart it (after npm run build)
     status                              show the agent and the port
 
-Planned (see PLAN.md): mcp.`;
+Planned (see PLAN.md): fan-out (expand_references, expand_cited_by, frontier).`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
@@ -59,9 +60,12 @@ async function main(argv: string[]): Promise<number> {
       return initCommand(args);
     case 'sync':
       return syncCommand(args);
-    case 'mcp':
-      console.error(`pubkb ${command} isn't built yet. See PLAN.md.`);
-      return 2;
+    case 'mcp': {
+      // Stdout belongs to the protocol from here on.
+      const { runMcp } = await import('./mcp.ts');
+      await runMcp();
+      return 0;
+    }
     case undefined:
     case 'help':
     case '--help':
@@ -244,6 +248,7 @@ function formatResult(r: IngestResult, config: { port: number }): string {
   switch (r.result) {
     case 'added':
     case 'replaced':
+    case 'upgraded':
       return [
         `${pad(r.result)}${r.key}  ${name}`,
         ...more([

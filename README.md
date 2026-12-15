@@ -11,11 +11,11 @@ identifying the paper, fetching open metadata, extracting the text and abstract,
 filing the PDF, and adding the thought and its links. You do the vetting: you
 choose every paper and download it yourself.
 
-> **Status:** phases 0–4 done (config, library folders, `pubkb doctor`,
+> **Status:** phases 0–5 done (config, library folders, `pubkb doctor`,
 > `pubkb serve` and `pubkb service` to run it at login on macOS, the OpenAlex
 > and arXiv clients and their caches, `pubkb ingest`, which files PDFs in the
-> library and writes them to the brain, and `pubkb init` and `pubkb sync`).
-> Next is the MCP server. See [PLAN.md](PLAN.md).
+> library and writes them to the brain, `pubkb init` and `pubkb sync`, and the
+> MCP server, `pubkb mcp`). Next is fan-out. See [PLAN.md](PLAN.md).
 
 ## The three parts
 
@@ -66,7 +66,9 @@ PubKB/
 │   ├── doctor.ts          `pubkb doctor`
 │   ├── serve.ts           `pubkb serve`
 │   ├── service.ts         `pubkb service` (launchd agent for `pubkb serve`, macOS)
-│   └── core/              config, library, meta files, URLs, Poppler, ingest, OpenAlex, arXiv and TheBrain clients
+│   ├── mcp.ts             `pubkb mcp` (the MCP server over stdio)
+│   ├── tools.ts           the MCP tools, over core/
+│   └── core/              config, library, meta files, work references, URLs, Poppler, ingest, OpenAlex, arXiv and TheBrain clients
 └── test/                  node:test suite (synthetic PDFs only)
 ```
 
@@ -114,8 +116,11 @@ PubKB is meant to work for anyone, starting from an empty folder.
    off the request log), or on macOS run `pubkb service install` once so it
    starts at every login (see below). Open `http://localhost:<port>/` to see
    the library. Drop PDFs into the library's `ingest/` folder, and run
-   `pubkb ingest` (or, once the MCP server is built, ask your agent to "ingest
-   the inbox"). See "Ingesting PDFs" below.
+   `pubkb ingest` (or ask your agent to "ingest the inbox"). See "Ingesting
+   PDFs" below.
+7. Register the MCP server with your agent (see [docs/MCP.md](docs/MCP.md)).
+   In this repo, a git-ignored `.mcp.json` with this machine's absolute path
+   does it for Claude Code.
 
 ## Ingesting PDFs
 
@@ -136,6 +141,8 @@ result:
 
 - `added`: filed in the library.
 - `replaced`: the published version replaced a preprint already filed.
+- `upgraded`: filed in the library, and a stub the brain already had for the
+  paper (from `pubkb_add`) became Verified.
 - `exists`: the same PDF is already in the library, so nothing changed.
 - `review`: pubkb couldn't be sure which paper this is, or the library already
   has a PDF of this work. It moves the PDF to `ingest/review/` with a note
@@ -242,6 +249,15 @@ OpenAlex, arXiv, ORCID or ROR.
 
 The code and docs in this repo are dedicated to the public domain under
 [CC0 1.0](LICENSE).
+
+## The MCP server
+
+`pubkb mcp` serves the tools in [docs/MCP.md](docs/MCP.md) over stdio: find a
+paper, read its abstract or text (and get its PDF's path), see what it cites
+and what cites it, ingest PDFs, add a paper you don't have yet as a Resolved
+stub (with where to find open-access copies; pubkb never downloads them), link
+two versions that are separate works, and record a confirmed ORCID. Every
+result says what it cost in OpenAlex calls and dollars.
 
 ## Using PubKB from other projects
 

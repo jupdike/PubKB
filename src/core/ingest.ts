@@ -1,6 +1,7 @@
 // The ingest pipeline (PLAN.md phase 3), shared by `pubkb ingest` and the
 // pubkb_ingest MCP tool: PDF → SHA-256 → its own DOI or arXiv ID → OpenAlex →
-// text, abstract and meta → data/pdf/<key>.pdf. Nothing goes to the brain here.
+// text, abstract and meta → data/pdf/<key>.pdf. Then, when given a brain
+// writer, the work goes to the brain (src/core/brain.ts).
 //
 // Order of writes, chosen so a crash at any point leaves nothing half-done:
 //   1. Copy the PDF to a temporary file beside data/pdf/<key>.pdf, check its
@@ -71,7 +72,8 @@ export interface Candidate {
 
 export type IngestResult =
   | {
-      result: 'added' | 'replaced';
+      /** `upgraded`: added to the library, and an existing stub in the brain became Verified. */
+      result: 'added' | 'replaced' | 'upgraded';
       file: string;
       key: string;
       title?: string;
@@ -130,6 +132,8 @@ export async function ingest(target: string | undefined, ctx: IngestContext, opt
       } catch (err) {
         r.brain = { error: (err as Error).message };
       }
+      // A Resolved (or Unresolved) stub got its PDF: the library added the work, the brain upgraded it.
+      if (r.result === 'added' && 'upgradedFrom' in r.brain && r.brain.upgradedFrom) r.result = 'upgraded';
     }
     results.push(r);
   }
@@ -530,7 +534,8 @@ export function workArxivId(w: Work): string | undefined {
   return undefined;
 }
 
-function titleOf(w: Work): string {
+/** A work's title, without OpenAlex's markup. */
+export function titleOf(w: Work): string {
   return (w.title ?? w.display_name ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 

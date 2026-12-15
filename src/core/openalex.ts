@@ -181,6 +181,46 @@ export type VersionResult =
   | { kind: 'ambiguous'; key: string; aliases: string[]; preprint: Work; candidates: Work[] };
 
 const BATCH_SIZE = 100;
+/** OpenAlex's largest page. */
+export const MAX_PER_PAGE = 200;
+
+export interface OpenAccessLocation {
+  /** The landing page (or the PDF's URL when there's no landing page). */
+  url: string;
+  pdfUrl?: string;
+  source?: string;
+  version?: string;
+  license?: string;
+  /** OpenAlex's best_oa_location. */
+  best?: boolean;
+}
+
+/**
+ * Where open-access copies of a work are, best first, for the human to fetch.
+ * pubkb never downloads them (CLAUDE.md, rule 4).
+ */
+export function openAccessLocations(...works: (Work | undefined)[]): OpenAccessLocation[] {
+  const out: OpenAccessLocation[] = [];
+  const seen = new Set<string>();
+  const add = (l: Location | null | undefined, best: boolean) => {
+    const url = l?.landing_page_url ?? l?.pdf_url;
+    if (!l || !url || seen.has(url)) return;
+    seen.add(url);
+    if (l.pdf_url) seen.add(l.pdf_url);
+    out.push({
+      url,
+      ...(l.pdf_url && l.pdf_url !== url ? { pdfUrl: l.pdf_url } : {}),
+      ...(l.source?.display_name ? { source: l.source.display_name } : {}),
+      ...(l.version ? { version: l.version } : {}),
+      ...(l.license ? { license: l.license } : {}),
+      ...(best ? { best: true } : {}),
+    });
+  };
+  for (const w of works) if (w) add(w.best_oa_location, true);
+  for (const w of works) for (const l of w?.locations ?? []) if (l.is_oa) add(l, false);
+  for (const w of works) add(w?.open_access?.oa_url ? { landing_page_url: w.open_access.oa_url } : undefined, false);
+  return out;
+}
 
 export class OpenAlexClient {
   readonly cache: OpenAlexCache;
@@ -330,6 +370,32 @@ export class OpenAlexClient {
     await this.cache.writeQuery(res.request, res.body);
     for (const work of res.body.results) await this.#storeWork(work, res.request);
     return res.body.results;
+  }
+
+  /**
+   * Works that cite this one, most cited first: one filter call ($0.0001), at
+   * most 200 results, cached by request. `count` is OpenAlex's total, which
+   * may be more than were returned.
+   */
+  async getCitingWorks(id: string, opts: LookupOptions & { limit: number }): Promise<{ count: number; works: Work[] }> {
+    const w = normalizeOpenAlexId(id, 'W');
+    if (!w) throw new Error(`Not an OpenAlex work ID: ${id}`);
+    if (!Number.isInteger(opts.limit) || opts.limit < 1 || opts.limit > MAX_PER_PAGE) {
+      throw new Error(`limit must be an integer from 1 to ${MAX_PER_PAGE}.`);
+    }
+    const params = { filter: `cites:${w}`, per_page: String(opts.limit), sort: 'cited_by_count:desc' };
+    const request = requestKey('/works', params);
+    let body = opts.refresh ? undefined : await this.cache.readQuery<ListResponse<Work>>(request);
+    if (body) this.#hit(body);
+    else {
+      const res = await this.#get<ListResponse<Work>>('/works', params);
+      body = res?.body ?? { results: [] };
+      if (res) {
+        await this.cache.writeQuery(res.request, res.body);
+        for (const work of res.body.results) await this.#storeWork(work, res.request);
+      }
+    }
+    return { count: body.meta?.count ?? body.results.length, works: body.results };
   }
 
   /**

@@ -41,6 +41,8 @@ export class FakeBrain {
    * what existed at the last settle(). Reads by ID are always current.
    */
   staleLists = false;
+  /** Like the real app's search index, which lags writes by up to 15 s: while set, search sees only what existed at the last settle(). */
+  staleSearch = false;
   #settled = new Set<string>();
 
   settle(): void {
@@ -100,6 +102,15 @@ export class FakeBrain {
     if (area === 'brains') {
       if (!this.thoughts.has('home')) this.add({ id: 'home', name: 'Test Brain', kind: 1 });
       return json(200, { id: BRAIN_ID, name: 'Test Brain', homeThoughtId: 'home' });
+    }
+
+    if (area === 'search') {
+      const words = url.searchParams.get('queryText')!.toLowerCase().split(/\s+/).filter(Boolean);
+      const max = Number(url.searchParams.get('maxResults') ?? 30);
+      const hits = [...this.thoughts.values()].filter(
+        (t) => t.kind === 1 && (!this.staleSearch || this.#settled.has(t.id)) && words.every((w) => t.name.toLowerCase().includes(w)),
+      );
+      return json(200, hits.slice(0, max).map((t) => ({ sourceThought: t, searchResultType: 1, isFromOtherBrain: false, brainId: BRAIN_ID, name: t.name })));
     }
 
     if (area === 'thoughts') {

@@ -1,0 +1,245 @@
+// `pubkb mcp`: the MCP server over stdio (docs/MCP.md). Stdout carries the
+// protocol and nothing else; logs go to stderr.
+//
+// Built on the SDK's low-level Server with plain JSON Schemas: the high-level
+// McpServer wants zod schemas, and zod would be a second dependency.
+
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { ArxivClient } from './core/arxiv.ts';
+import { BrainError } from './core/brain.ts';
+import { type Config, loadConfig } from './core/config.ts';
+import { isUnreachable } from './core/http.ts';
+import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
+import { MAX_PER_PAGE, OpenAlexKeyMissingError, openAlexClient } from './core/openalex.ts';
+import { TheBrainClient } from './core/thebrain.ts';
+import { WorkRefError } from './core/works.ts';
+import { brainMessage, PubkbTools, READ_TEXT_DEFAULT, READ_TEXT_MAX, type ToolContext, ToolError } from './tools.ts';
+
+const WORK = { type: 'string', description: 'A work reference: work key (W… or PKB-…), OpenAlex W-id, DOI, arXiv:<id>, or a TheBrain thought ID.' };
+const STATUS = { type: 'string', enum: ['verified', 'resolved', 'unresolved'] };
+
+type Schema = { type: 'object'; properties: Record<string, Record<string, unknown>>; required?: string[] };
+interface ToolDef {
+  name: string;
+  description: string;
+  inputSchema: Schema;
+  readOnly: boolean;
+  run: (tools: PubkbTools, args: Record<string, unknown>) => Promise<object>;
+}
+
+export const TOOLS: ToolDef[] = [
+  {
+    name: 'pubkb_find',
+    description:
+      'Find works. An identifier (key, W-id, DOI, arXiv ID, thought ID) is looked up exactly in the library, then the brain. ' +
+      "Anything else is a title: it matches the library's titles, then TheBrain's search finds stubs (which lags new thoughts by up to 15 s). No OpenAlex calls.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'An identifier or (part of) a title.' },
+        status: STATUS,
+        year: { type: 'integer' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Default 20.' },
+      },
+      required: ['query'],
+    },
+    readOnly: true,
+    run: (t, a) => t.find(a as Parameters<PubkbTools['find']>[0]),
+  },
+  {
+    name: 'pubkb_get',
+    description: "A work's meta file (library works), status, tags, link counts in the brain, local and public URLs, and pdfPath.",
+    inputSchema: { type: 'object', properties: { work: WORK }, required: ['work'] },
+    readOnly: true,
+    run: (t, a) => t.get(a as { work: string }),
+  },
+  {
+    name: 'pubkb_read_abstract',
+    description: "The abstract as Markdown, with its source: arXiv's, or clipped from the PDF. For a stub with an arXiv ID, arXiv's.",
+    inputSchema: { type: 'object', properties: { work: WORK }, required: ['work'] },
+    readOnly: true,
+    run: (t, a) => t.readAbstract(a as { work: string }),
+  },
+  {
+    name: 'pubkb_read_text',
+    description:
+      'A chunk of the extracted text (pdftotext -layout; pages are separated by form feeds), with nextOffset for the next chunk and pdfPath. ' +
+      "When the math must be read accurately, read the PDF's pages from pdfPath instead.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        work: WORK,
+        offset: { type: 'integer', minimum: 0, description: 'In characters. Default 0.' },
+        limit: { type: 'integer', minimum: 1, maximum: READ_TEXT_MAX, description: `In characters. Default ${READ_TEXT_DEFAULT}.` },
+      },
+      required: ['work'],
+    },
+    readOnly: true,
+    run: (t, a) => t.readText(a as { work: string }),
+  },
+  {
+    name: 'pubkb_references',
+    description:
+      "The works this one cites, each with its status: verified (in the library), resolved or unresolved (a stub in the brain), or absent. " +
+      'Titles of works the library lacks come from the OpenAlex cache, or one filter call per 100 ($0.0001).',
+    inputSchema: { type: 'object', properties: { work: WORK, status: { type: 'string', enum: ['verified', 'resolved', 'unresolved', 'absent'] } }, required: ['work'] },
+    readOnly: true,
+    run: (t, a) => t.references(a as { work: string }),
+  },
+  {
+    name: 'pubkb_cited_by',
+    description:
+      'Works citing this one. scope "brain": its Publication children in the brain (free). scope "openalex": one OpenAlex filter call ' +
+      `($0.0001, cached), most cited first, at most ${MAX_PER_PAGE}; count is OpenAlex's total.`,
+    inputSchema: {
+      type: 'object',
+      properties: { work: WORK, scope: { type: 'string', enum: ['brain', 'openalex'] }, limit: { type: 'integer', minimum: 1, maximum: MAX_PER_PAGE } },
+      required: ['work', 'scope', 'limit'],
+    },
+    readOnly: true,
+    run: (t, a) => t.citedBy(a as Parameters<PubkbTools['citedBy']>[0]),
+  },
+  {
+    name: 'pubkb_ingest',
+    description:
+      'Identify and file a PDF (or every PDF in a folder; default: the inbox), then write it to the brain. One result per file: added, replaced, ' +
+      'upgraded (a stub became Verified), exists, review (the human must choose; see its note) or error. A relative path is taken from the library folder. ' +
+      '`id` names the work (W-id, DOI or arXiv ID) for one PDF that went to review.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' } } },
+    readOnly: false,
+    run: (t, a) => t.ingest(a as { path?: string; id?: string }),
+  },
+  {
+    name: 'pubkb_add',
+    description:
+      'Add a work without a PDF as a Resolved stub in the brain, and list where open-access copies are (pubkb never downloads). ' +
+      'A DOI, arXiv ID or W-id is looked up in OpenAlex (free). A title returns candidates ($0.001 search) and creates nothing. ' +
+      'A work already in the library or the brain is reported, not changed.',
+    inputSchema: { type: 'object', properties: { identifier: { type: 'string', description: 'DOI, arXiv ID, W-id, or a title.' } }, required: ['identifier'] },
+    readOnly: false,
+    run: (t, a) => t.add(a as { identifier: string }),
+  },
+  {
+    name: 'pubkb_link_same_work',
+    description: 'A "Same work" jump link between two Publication thoughts (two versions that really are separate works). Never changes an existing link.',
+    inputSchema: { type: 'object', properties: { a: WORK, b: WORK }, required: ['a', 'b'] },
+    readOnly: false,
+    run: (t, a) => t.linkSameWork(a as { a: string; b: string }),
+  },
+  {
+    name: 'pubkb_verify_person',
+    description:
+      'Record a confirmed ORCID on a Person thought and tag it Verified. Refuses, changing nothing, if the thought has a different ORCID, ' +
+      "another thought has this one, or OpenAlex lists a different ORCID for the person's author ID.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        person: { type: 'string', description: "The Person's thought ID or OpenAlex author ID (A…). Not a name." },
+        orcid: { type: 'string', description: 'ORCID iD, bare or as an orcid.org URL.' },
+      },
+      required: ['person', 'orcid'],
+    },
+    readOnly: false,
+    run: (t, a) => t.verifyPerson(a as { person: string; orcid: string }),
+  },
+];
+
+/** Checks arguments against a tool's schema (types, enums, ranges, required, no extras). Returns the problems. */
+export function checkArgs(schema: Schema, args: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  for (const name of schema.required ?? []) if (args[name] === undefined) problems.push(`${name} is required`);
+  for (const [name, value] of Object.entries(args)) {
+    const p = schema.properties[name];
+    if (!p) {
+      problems.push(`unknown argument ${name}`);
+      continue;
+    }
+    if (value === undefined || value === null) continue;
+    if (p.type === 'string' && typeof value !== 'string') problems.push(`${name} must be a string`);
+    if (p.type === 'integer' && !Number.isInteger(value)) problems.push(`${name} must be an integer`);
+    if (Array.isArray(p.enum) && !p.enum.includes(value)) problems.push(`${name} must be one of ${p.enum.join(', ')}`);
+    if (typeof value === 'number' && typeof p.minimum === 'number' && value < p.minimum) problems.push(`${name} must be at least ${p.minimum}`);
+    if (typeof value === 'number' && typeof p.maximum === 'number' && value > p.maximum) problems.push(`${name} must be at most ${p.maximum}`);
+  }
+  return problems;
+}
+
+export function createServer(ctx: ToolContext, log: (line: string) => void = () => {}): Server {
+  const tools = new PubkbTools(ctx);
+  const server = new Server(
+    { name: 'pubkb', version: '0.5.0' },
+    {
+      capabilities: { tools: {} },
+      instructions:
+        "PubKB: a TheBrain brain of publications plus a local PDF library. Every tool takes a work reference (key, W-id, DOI, arXiv ID or thought ID) and returns JSON. " +
+        'Never download PDFs; report open-access locations to the human. Results report OpenAlex costs.',
+    },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: TOOLS.map(
+      (t): Tool => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: { ...t.inputSchema, additionalProperties: false } as Tool['inputSchema'],
+        annotations: { readOnlyHint: t.readOnly, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      }),
+    ),
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (req): Promise<CallToolResult> => {
+    const def = TOOLS.find((t) => t.name === req.params.name);
+    if (!def) return failure(`Unknown tool: ${req.params.name}`);
+    const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+    const problems = checkArgs(def.inputSchema, args);
+    if (problems.length) return failure(`${def.name}: ${problems.join('; ')}.`);
+    try {
+      const result = await def.run(tools, args);
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    } catch (err) {
+      if (err instanceof ToolError || err instanceof WorkRefError || err instanceof BrainError || err instanceof OpenAlexKeyMissingError) {
+        return failure(err.message);
+      }
+      if (isUnreachable(err)) return failure(brainMessage(err));
+      log(`${def.name} failed: ${(err as Error).stack ?? err}`);
+      return failure(`${def.name} failed: ${(err as Error).message}`);
+    }
+  });
+  return server;
+}
+
+function failure(message: string): CallToolResult {
+  return { isError: true, content: [{ type: 'text', text: message }] };
+}
+
+/** The tools' context from this repo's config: the library, the API clients and the brain. */
+export async function contextFromConfig(config: Config): Promise<ToolContext> {
+  const dirs = await ensureLibraryDirs(config.libraryDir);
+  if (!dirs.rootExists) throw new Error(`The library folder ${config.libraryDir} doesn't exist. Run pubkb doctor.`);
+  const paths = libraryPaths(config.libraryDir);
+  const { thebrainApiUrl: url, thebrainApiKey: key } = config.secrets;
+  return {
+    config,
+    openalex: openAlexClient(config, paths.openalexCache),
+    arxiv: new ArxivClient({ cacheDir: paths.arxivCache }),
+    thebrain: url && key ? new TheBrainClient(url, key) : 'THEBRAIN_API_URL and THEBRAIN_API_KEY must be set in .env',
+  };
+}
+
+/** `pubkb mcp`: serves until stdin closes. */
+export async function runMcp(): Promise<void> {
+  const log = (line: string) => process.stderr.write(`pubkb mcp: ${line}\n`);
+  const config = loadConfig();
+  const server = createServer(await contextFromConfig(config), log);
+  const transport = new StdioServerTransport();
+  const closed = new Promise<void>((resolve) => {
+    transport.onclose = resolve;
+    process.stdin.once('end', resolve);
+  });
+  await server.connect(transport);
+  log(`serving the library at ${config.libraryDir} over stdio`);
+  await closed;
+  await server.close();
+}

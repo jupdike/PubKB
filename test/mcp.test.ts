@@ -1,0 +1,549 @@
+// The MCP server, driven through the SDK's own client over an in-memory
+// transport, against the fake brain, a fake OpenAlex and a fake arXiv. One
+// test also starts `pubkb mcp` as a process to check that stdout carries
+// nothing but the protocol. No real API, no real paper, no download.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ArxivClient } from '../src/core/arxiv.ts';
+import { BrainWriter, pubkbBlockOf } from '../src/core/brain.ts';
+import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
+import { readMeta, type WorkMeta, writeMeta } from '../src/core/meta.ts';
+import { OpenAlexClient, type Work } from '../src/core/openalex.ts';
+import { popplerVersion } from '../src/core/pdftotext.ts';
+import { makePdf } from '../src/core/synthetic-pdf.ts';
+import { createServer } from '../src/mcp.ts';
+import { FakeBrain } from './fake-brain.ts';
+import { atomEntry, atomFeed, BRAIN_ID, fakeFetch, json, makeRepo } from './helpers.ts';
+
+const noPoppler = (await popplerVersion()) ? false : 'pdftotext is not installed';
+const REPO = fileURLToPath(new URL('..', import.meta.url));
+
+// ---- OpenAlex fixtures -----------------------------------------------------------
+
+const ADA_ORCID = '0000-0002-1825-0097';
+const OTHER_ORCID = '0000-0001-5109-3700';
+const THIRD_ORCID = '0000-0002-1694-233X';
+const ARXIV_SOURCE = { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository', is_preprint_repository: true };
+const JOURNAL = { id: 'https://openalex.org/S1001', display_name: 'Journal of Synthetic Results', type: 'journal' };
+const authorships: Work['authorships'] = [
+  { author: { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: `https://orcid.org/${ADA_ORCID}` }, institutions: [] },
+  { author: { id: 'https://openalex.org/A2', display_name: 'Alan Turing', orcid: null }, institutions: [] },
+];
+const arxivLoc = (id: string) => ({ source: ARXIV_SOURCE, landing_page_url: `https://arxiv.org/abs/${id}`, pdf_url: `https://arxiv.org/pdf/${id}`, is_oa: true, is_published: false, version: 'submittedVersion' as const });
+const work = (id: string, title: string, extra: Partial<Work> = {}): Work => ({
+  id: `https://openalex.org/${id}`,
+  title,
+  publication_year: 2021,
+  type: 'article',
+  authorships,
+  primary_location: { source: JOURNAL, is_published: true },
+  locations: [{ source: JOURNAL, is_published: true }],
+  referenced_works: [],
+  ...extra,
+});
+
+/** A stub-to-be: cited by W200, and citing W100. Open access at arXiv and at the publisher. */
+const W500 = work('W500', 'Rare Edges in Imaginary Graphs', {
+  doi: 'https://doi.org/10.7777/rare.5',
+  publication_year: 2020,
+  locations: [
+    { source: JOURNAL, is_published: true, is_oa: true, landing_page_url: 'https://journal.example/rare-5', license: 'cc-by', version: 'publishedVersion' },
+    arxivLoc('2005.00005'),
+  ],
+  best_oa_location: arxivLoc('2005.00005'),
+  referenced_works: ['https://openalex.org/W100'],
+});
+const W600 = work('W600', 'Absent Friends in Sparse Graphs', { publication_year: 2019 });
+const W700 = work('W700', 'A Later Look at Missing Edges', { publication_year: 2023, cited_by_count: 7 });
+/** A preprint merged into its published record; its PDF arrives later, for the upgrade. */
+const W300 = work('W300', 'Counting Nothing Carefully in Synthetic Graphs', {
+  doi: 'https://doi.org/10.5555/jsr.2022.7',
+  publication_year: 2022,
+  locations: [{ source: JOURNAL, is_published: true, doi: 'https://doi.org/10.5555/jsr.2022.7' }, arxivLoc('2103.00003')],
+});
+const W800 = work('W800', 'Another Record of the Same Study', { doi: 'https://doi.org/10.7777/same.8' });
+const WORKS = new Map([W300, W500, W600, W700, W800].map((w) => [w.id.slice(w.id.lastIndexOf('/') + 1), w]));
+const AUTHORS: Record<string, { id: string; orcid: string | null }> = {
+  A1: { id: 'https://openalex.org/A1', orcid: `https://orcid.org/${ADA_ORCID}` },
+  A2: { id: 'https://openalex.org/A2', orcid: null },
+  A3: { id: 'https://openalex.org/A3', orcid: `https://orcid.org/${THIRD_ORCID}` },
+};
+
+function openalexRoute(url: URL): Response {
+  const p = decodeURIComponent(url.pathname);
+  const cost = (usd: string, body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json', 'X-RateLimit-Cost-USD': usd } });
+  let m: RegExpExecArray | null;
+  if ((m = /^\/works\/(W\d+)$/.exec(p))) return WORKS.has(m[1]!) ? json(200, WORKS.get(m[1]!)) : json(404, {});
+  if ((m = /^\/works\/doi:(.+)$/.exec(p))) {
+    const w = [...WORKS.values()].find((x) => x.doi?.toLowerCase().endsWith(m![1]!.toLowerCase()));
+    return w ? json(200, w) : json(404, {});
+  }
+  if ((m = /^\/works\/arxiv:(.+)$/.exec(p))) {
+    const w = [...WORKS.values()].find((x) => (x.locations ?? []).some((l) => l.landing_page_url === `https://arxiv.org/abs/${m![1]}`));
+    return w ? json(200, w) : json(404, {});
+  }
+  if ((m = /^\/authors\/(A\d+)$/.exec(p))) return AUTHORS[m[1]!] ? json(200, AUTHORS[m[1]!]) : json(404, {});
+  if (p === '/works') {
+    const filter = url.searchParams.get('filter') ?? '';
+    if (filter.startsWith('ids.openalex:')) {
+      return cost('0.0001', { meta: { count: 1 }, results: filter.slice(13).split('|').flatMap((id) => (WORKS.get(id) ? [WORKS.get(id)] : [])) });
+    }
+    if (filter === 'cites:W200') return cost('0.0001', { meta: { count: 42 }, results: [W700] });
+    if (filter.startsWith('title.search:')) return cost('0.001', { meta: { count: 2 }, results: [W500, W600] });
+  }
+  return json(400, { error: `fake OpenAlex: no route for ${url.pathname}${url.search}` });
+}
+
+// ---- Library fixtures --------------------------------------------------------------
+
+const preprint = (): WorkMeta => ({
+  key: 'W100',
+  aliases: ['W101'],
+  status: 'verified',
+  version: 'preprint',
+  ids: { openalex: 'W100', arxiv: '2101.00001' },
+  title: 'A Synthetic Study of Imaginary Graphs',
+  year: 2021,
+  authors: [
+    { position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: ADA_ORCID },
+    { position: 2, name: 'Alan Turing', openalex: 'A2' },
+  ],
+  references: [],
+  pdf: { file: 'pdf/W100.pdf', sha256: 'a'.repeat(64), pages: 3 },
+  text: { file: 'text/W100.txt', status: 'ok' },
+  abstract: { file: 'abstract/W100.md', source: 'arxiv', public: true },
+});
+const journal = (): WorkMeta => ({
+  key: 'W200',
+  aliases: [],
+  status: 'verified',
+  version: 'published',
+  ids: { openalex: 'W200', doi: '10.5555/jsr.2021.42' },
+  title: 'Edges We Never Drew',
+  year: 2021,
+  authors: [{ position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: ADA_ORCID }],
+  references: ['W100', 'W500', 'W600'],
+  pdf: { file: 'pdf/W200.pdf', sha256: 'b'.repeat(64) },
+  text: { status: 'unavailable' },
+});
+const TEXT = 'Page one: the title and the abstract.\fPage two: a lemma.\fPage three: the references.\f';
+
+async function harness() {
+  const lib = await mkdtemp(path.join(tmpdir(), 'pubkb-mcp-'));
+  await ensureLibraryDirs(lib);
+  const paths = libraryPaths(lib);
+  for (const m of [preprint(), journal()]) {
+    await writeMeta(lib, m);
+    await writeFile(paths.pdf(m.key), '%PDF-1.4 synthetic');
+  }
+  await writeFile(paths.text('W100'), TEXT);
+  await writeFile(paths.abstract('W100'), 'We study imaginary graphs.\n');
+
+  const brain = new FakeBrain();
+  const openalexFetch = fakeFetch(openalexRoute);
+  const arxivFetch = fakeFetch((url) => {
+    const id = url.searchParams.get('id_list')!;
+    const titles: Record<string, string> = { '2103.00003': W300.title!, '2005.00005': W500.title! };
+    return new Response(atomFeed(...(titles[id] ? [atomEntry(id, { title: titles[id], summary: `The arXiv abstract of ${id}.` })] : [])), { status: 200 });
+  });
+  const config = { libraryDir: lib, port: 8780, publicAbstracts: 'arxiv-cc0' as const, textExtraction: 'pdftotext -layout', brainId: BRAIN_ID };
+  const openalex = new OpenAlexClient({ apiKey: 'test-key', cacheDir: paths.openalexCache, fetch: openalexFetch, sleep: async () => {} });
+  const arxiv = new ArxivClient({ cacheDir: paths.arxivCache, fetch: arxivFetch, intervalMs: 0, sleep: async () => {} });
+  const writer = () => new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: lib, config, openalex });
+  await writer().init();
+  for (const k of ['W100', 'W200']) await writer().syncWork(k);
+
+  const server = createServer({ config, openalex, arxiv, thebrain: brain.client });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  const client = new Client({ name: 'pubkb-test', version: '0' });
+  await client.connect(clientSide);
+
+  /** Calls a tool: its JSON, or { error } with the message when the tool reports one. */
+  const call = async (name: string, args: Record<string, unknown> = {}): Promise<any> => {
+    const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text: string }[] };
+    const text = r.content[0]!.text;
+    return r.isError ? { error: text } : JSON.parse(text);
+  };
+  const thoughtOf = async (key: string) => (await readMeta(lib, key)).brain!.thoughtId!;
+  return {
+    lib, paths, brain, client, call, thoughtOf, openalexFetch, arxivFetch, writer,
+    cleanup: async () => {
+      await client.close();
+      await rm(lib, { recursive: true, force: true });
+    },
+  };
+}
+
+// ---- Tests ----------------------------------------------------------------------
+
+test('tools/list: the ten phase-5 tools, read-only ones marked, schemas with required arguments', async () => {
+  const h = await harness();
+  try {
+    const { tools } = await h.client.listTools();
+    assert.deepEqual(tools.map((t) => t.name).sort(), [
+      'pubkb_add', 'pubkb_cited_by', 'pubkb_find', 'pubkb_get', 'pubkb_ingest', 'pubkb_link_same_work',
+      'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references', 'pubkb_verify_person',
+    ]);
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    assert.equal(byName.get('pubkb_get')!.annotations?.readOnlyHint, true);
+    assert.equal(byName.get('pubkb_add')!.annotations?.readOnlyHint, false);
+    assert.ok(tools.every((t) => t.annotations?.destructiveHint === false));
+    assert.deepEqual(byName.get('pubkb_cited_by')!.inputSchema.required, ['work', 'scope', 'limit']);
+
+    // Arguments are checked before anything runs.
+    assert.match((await h.call('pubkb_get', {})).error, /work is required/);
+    assert.match((await h.call('pubkb_cited_by', { work: 'W200', scope: 'openalex', limit: 500 })).error, /limit must be at most 200/);
+    assert.match((await h.call('pubkb_get', { work: 'W200', extra: 1 })).error, /unknown argument extra/);
+    assert.match((await h.call('pubkb_find', { query: 5 })).error, /query must be a string/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('work references: key, alias, W-id URL, DOI, arXiv ID and thought ID all resolve to one work', async () => {
+  const h = await harness();
+  try {
+    const id = await h.thoughtOf('W100');
+    for (const ref of ['W100', 'W101', 'https://openalex.org/W100', 'arXiv:2101.00001', '2101.00001v3', id, id.toUpperCase()]) {
+      const r = await h.call('pubkb_get', { work: ref });
+      assert.equal(r.key, 'W100', ref);
+      assert.equal(r.thoughtId, id, ref);
+    }
+    assert.equal((await h.call('pubkb_get', { work: 'doi:10.5555/JSR.2021.42' })).key, 'W200');
+    assert.match((await h.call('pubkb_get', { work: 'W999' })).error, /No work in the library or the brain matches W999/);
+    assert.match((await h.call('pubkb_get', { work: 'Edges We Never Drew' })).error, /isn't a work key.*pubkb_find/);
+    // A thought that isn't a Publication isn't a work.
+    const ada = h.brain.ofType('Person').find((p) => p.name === 'Ada Lovelace')!;
+    assert.match((await h.call('pubkb_get', { work: ada.id })).error, /is a Person, not a Publication/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_get, pubkb_read_abstract and pubkb_read_text on a library work', async () => {
+  const h = await harness();
+  try {
+    const g = await h.call('pubkb_get', { work: 'W100' });
+    assert.equal(g.status, 'verified');
+    assert.deepEqual(g.brain.tags, ['2021', 'Preprint', 'Verified']);
+    assert.equal(g.brain.type, 'Publication');
+    assert.equal(g.brain.children, 1, 'W200 cites it');
+    assert.equal(g.urls.local.pdf, 'http://localhost:8780/w/W100/pdf');
+    assert.equal(g.urls.public.arxiv, 'https://arxiv.org/abs/2101.00001');
+    assert.equal(g.pdfPath, h.paths.pdf('W100'));
+    assert.equal(g.meta.title, 'A Synthetic Study of Imaginary Graphs');
+    assert.equal(g.usage.openalex.apiCalls, 0);
+    // No text, no Text link.
+    assert.equal((await h.call('pubkb_get', { work: 'W200' })).urls.local.text, undefined);
+
+    const a = await h.call('pubkb_read_abstract', { work: 'W100' });
+    assert.deepEqual([a.key, a.source, a.public, a.markdown], ['W100', 'arxiv', true, 'We study imaginary graphs.']);
+
+    const t1 = await h.call('pubkb_read_text', { work: 'W100', limit: 40 });
+    assert.equal(t1.text, TEXT.slice(0, 40));
+    assert.equal(t1.nextOffset, 40);
+    assert.deepEqual(t1.pages, { from: 1, to: 2, of: 3 });
+    assert.equal(t1.pdfPath, h.paths.pdf('W100'));
+    const t2 = await h.call('pubkb_read_text', { work: 'W100', offset: t1.nextOffset, limit: 1000 });
+    assert.equal(t1.text + t2.text, TEXT);
+    assert.equal(t2.nextOffset, null);
+    assert.equal(t2.pages.from, 2);
+
+    const none = await h.call('pubkb_read_text', { work: 'W200' });
+    assert.deepEqual([none.status, none.text, none.pdfPath], ['unavailable', null, h.paths.pdf('W200')]);
+    assert.match((await h.call('pubkb_read_abstract', { work: 'W200' })).error, /W200 has no abstract/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_add: a Resolved stub with its identifiers, Cites links and open-access locations; again, nothing changes', async () => {
+  const h = await harness();
+  try {
+    const r = await h.call('pubkb_add', { identifier: 'https://doi.org/10.7777/RARE.5' });
+    assert.equal(r.result, 'created');
+    assert.equal(r.status, 'resolved');
+    assert.deepEqual(r.ids, { openalex: 'W500', doi: '10.7777/rare.5', arxiv: '2005.00005' });
+    assert.equal(r.key, undefined, 'a stub has no key: no meta file');
+    const id = r.thoughtId;
+    assert.equal(h.brain.thoughts.get(id)!.name, 'Rare Edges in Imaginary Graphs');
+    assert.deepEqual(h.brain.tagsOf(id), ['2020', 'Resolved']);
+    assert.deepEqual(h.brain.urlsOf(id).sort(), [
+      'DOI https://doi.org/10.7777/rare.5',
+      'OpenAlex https://openalex.org/W500',
+      'arXiv https://arxiv.org/abs/2005.00005',
+    ]);
+    assert.equal(pubkbBlockOf(h.brain.notes.get(id)!), 'status: resolved\ndoi: 10.7777/rare.5\narxiv: 2005.00005\nopenalex: W500\nyear: 2020');
+    // Cites: W200 (in the library) cites it, and it cites W100. The cited work is the parent.
+    assert.deepEqual(h.brain.parentsOf(await h.thoughtOf('W200')).map((t) => t.id).includes(id), true);
+    assert.deepEqual(h.brain.parentsOf(id).map((t) => t.id).includes(await h.thoughtOf('W100')), true);
+    // No meta file: a stub lives only in the brain.
+    await assert.rejects(readMeta(h.lib, 'W500'));
+
+    // Open-access copies are reported, best first, and nothing is downloaded.
+    assert.deepEqual(r.openAccess.map((l: { url: string }) => l.url), ['https://arxiv.org/abs/2005.00005', 'https://journal.example/rare-5']);
+    assert.equal(r.openAccess[0].best, true);
+    assert.ok(h.openalexFetch.calls.every((c) => c.url.startsWith('https://api.openalex.org/')));
+    assert.equal(h.arxivFetch.calls.length, 0);
+    assert.equal(r.usage.openalex.spentUsd, 0, 'a lookup by DOI is free');
+
+    // Again, by another identifier: the same thought, and not one write.
+    const writes = h.brain.client.usage.writes;
+    for (const again of ['W500', 'arXiv:2005.00005', '10.7777/rare.5']) {
+      const x = await h.call('pubkb_add', { identifier: again });
+      assert.deepEqual([x.result, x.thoughtId, x.status], ['exists', id, 'resolved'], again);
+      assert.equal(x.usage.thebrain.writes, 0);
+    }
+    assert.equal(h.brain.client.usage.writes, writes);
+    assert.equal(h.brain.ofType('Publication').length, 3);
+
+    // A work the library has is reported with its key, and OpenAlex isn't asked.
+    const lib = await h.call('pubkb_add', { identifier: '10.5555/jsr.2021.42' });
+    assert.deepEqual([lib.result, lib.key, lib.status, lib.usage.openalex.apiCalls], ['exists', 'W200', 'verified', 0]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_add: two quick calls for one work make one thought', async () => {
+  const h = await harness();
+  try {
+    const [a, b] = await Promise.all([h.call('pubkb_add', { identifier: 'W800' }), h.call('pubkb_add', { identifier: '10.7777/same.8' })]);
+    assert.deepEqual([a.result, b.result].sort(), ['created', 'exists']);
+    assert.equal(a.thoughtId, b.thoughtId);
+    assert.equal(h.brain.byName('Another Record of the Same Study').length, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_add: a title returns candidates and creates nothing; the search cost is reported', async () => {
+  const h = await harness();
+  try {
+    const before = h.brain.thoughts.size;
+    const r = await h.call('pubkb_add', { identifier: 'rare edges imaginary graphs' });
+    assert.equal(r.result, 'candidates');
+    assert.deepEqual(r.candidates.map((c: { openalex: string }) => c.openalex), ['W500', 'W600']);
+    assert.deepEqual(r.candidates[0].authors, ['Ada Lovelace', 'Alan Turing']);
+    assert.equal(r.candidates[0].status, 'absent');
+    assert.equal(r.usage.openalex.spentUsd, 0.001);
+    assert.equal(h.brain.thoughts.size, before);
+    assert.match((await h.call('pubkb_add', { identifier: '10.9999/nobody.1' })).error, /OpenAlex doesn't know/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_find: identifiers exactly, titles in the library, stubs through the lagging search', async () => {
+  const h = await harness();
+  try {
+    const lib = await h.call('pubkb_find', { query: 'imaginary graphs' });
+    assert.deepEqual(lib.matches.map((m: { key: string }) => m.key), ['W100']);
+    assert.match(lib.note, /lags/);
+    assert.deepEqual((await h.call('pubkb_find', { query: 'Edges We Never Drew' })).matches[0].matchedBy, 'title (exact)');
+
+    // A stub made just now: search can't see it yet, but its identifier finds it at once.
+    h.brain.settle();
+    h.brain.staleSearch = true;
+    const stub = await h.call('pubkb_add', { identifier: 'W500' });
+    assert.equal((await h.call('pubkb_find', { query: 'rare edges' })).matches.length, 0);
+    const byDoi = await h.call('pubkb_find', { query: '10.7777/rare.5' });
+    assert.deepEqual([byDoi.matches[0].thoughtId, byDoi.matches[0].status, byDoi.matches[0].in], [stub.thoughtId, 'resolved', 'brain']);
+    // Once the index catches up, the title finds it too.
+    h.brain.staleSearch = false;
+    const both = await h.call('pubkb_find', { query: 'imaginary graphs' });
+    assert.deepEqual(both.matches.map((m: { in: string; status: string }) => `${m.in} ${m.status}`), ['library verified', 'brain resolved']);
+    assert.deepEqual((await h.call('pubkb_find', { query: 'imaginary graphs', status: 'resolved' })).matches.length, 1);
+    assert.deepEqual((await h.call('pubkb_find', { query: 'imaginary graphs', year: 2020 })).matches[0].thoughtId, stub.thoughtId);
+    assert.equal((await h.call('pubkb_find', { query: 'W999' })).matches.length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_references and pubkb_cited_by: statuses from the library and the brain; OpenAlex costs reported', async () => {
+  const h = await harness();
+  try {
+    const stub = await h.call('pubkb_add', { identifier: 'W500' });
+    const refs = await h.call('pubkb_references', { work: 'W200' });
+    assert.equal(refs.count, 3);
+    assert.deepEqual(
+      refs.references.map((r: { openalex: string; status: string; title: string }) => [r.openalex, r.status, r.title]),
+      [
+        ['W100', 'verified', 'A Synthetic Study of Imaginary Graphs'],
+        ['W500', 'resolved', 'Rare Edges in Imaginary Graphs'],
+        ['W600', 'absent', 'Absent Friends in Sparse Graphs'],
+      ],
+    );
+    assert.equal(refs.references[1].thoughtId, stub.thoughtId);
+    assert.equal(refs.usage.openalex.spentUsd, 0.0001, 'one batch for the title the library and the brain lack');
+    assert.deepEqual((await h.call('pubkb_references', { work: 'W200', status: 'absent' })).references.map((r: { openalex: string }) => r.openalex), ['W600']);
+    // A stub's references come from its OpenAlex record (a free lookup, cached by now).
+    const stubRefs = await h.call('pubkb_references', { work: stub.thoughtId });
+    assert.deepEqual(stubRefs.references.map((r: { key: string }) => r.key), ['W100']);
+
+    const brain = await h.call('pubkb_cited_by', { work: 'W100', scope: 'brain', limit: 10 });
+    assert.deepEqual(brain.citedBy.map((c: { key?: string; status: string }) => `${c.key ?? 'stub'} ${c.status}`).sort(), ['W200 verified', 'stub resolved']);
+    assert.equal(brain.count, 2);
+    assert.equal((await h.call('pubkb_cited_by', { work: 'W100', scope: 'brain', limit: 1 })).citedBy.length, 1);
+
+    const oa = await h.call('pubkb_cited_by', { work: 'W200', scope: 'openalex', limit: 5 });
+    assert.deepEqual([oa.count, oa.returned, oa.citedBy[0].openalex, oa.citedBy[0].status, oa.citedBy[0].citedByCount], [42, 1, 'W700', 'absent', 7]);
+    assert.equal(oa.usage.openalex.spentUsd, 0.0001);
+    // Cached: the same question again is free.
+    assert.equal((await h.call('pubkb_cited_by', { work: 'W200', scope: 'openalex', limit: 5 })).usage.openalex.apiCalls, 0);
+
+    // A stub has no text, but an arXiv abstract when it has an arXiv ID.
+    assert.match((await h.call('pubkb_read_text', { work: stub.thoughtId })).error, /no PDF/);
+    const abs = await h.call('pubkb_read_abstract', { work: 'W500' });
+    assert.deepEqual([abs.source, abs.markdown], ['arxiv', 'The arXiv abstract of 2005.00005.']);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_link_same_work: a jump between two Publications, once; never over another link', async () => {
+  const h = await harness();
+  try {
+    const a = await h.call('pubkb_add', { identifier: 'W500' });
+    const b = await h.call('pubkb_add', { identifier: 'W800' });
+    const r = await h.call('pubkb_link_same_work', { a: 'W500', b: b.thoughtId });
+    assert.equal(r.result, 'linked');
+    assert.equal(h.brain.linkBetween(a.thoughtId, b.thoughtId)?.relation, 3);
+    const again = await h.call('pubkb_link_same_work', { a: '10.7777/same.8', b: 'arXiv:2005.00005' });
+    assert.deepEqual([again.result, again.usage.thebrain.writes], ['exists', 0]);
+
+    // W200 cites W500: a parent-child link already, which pubkb won't turn into a jump.
+    const cites = await h.call('pubkb_link_same_work', { a: 'W200', b: 'W500' });
+    assert.equal(cites.result, 'refused');
+    assert.equal(h.brain.linkBetween(await h.thoughtOf('W200'), a.thoughtId)?.relation, 1);
+    assert.equal((await h.call('pubkb_link_same_work', { a: 'W100', b: 'W101' })).result, 'refused');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_verify_person: records the ORCID and tags Verified; refuses on any disagreement', async () => {
+  const h = await harness();
+  try {
+    const alan = h.brain.ofType('Person').find((p) => p.name === 'Alan Turing')!;
+    const ada = h.brain.ofType('Person').find((p) => p.name === 'Ada Lovelace')!;
+    h.brain.notes.set(alan.id, `${h.brain.notes.get(alan.id)}\nMet him at the conference.\n`);
+
+    const r = await h.call('pubkb_verify_person', { person: 'A2', orcid: `https://orcid.org/${OTHER_ORCID}` });
+    assert.deepEqual([r.result, r.thoughtId, r.orcid], ['verified', alan.id, OTHER_ORCID]);
+    assert.deepEqual(r.openalex, { A2: null });
+    assert.deepEqual(h.brain.tagsOf(alan.id), ['Verified']);
+    assert.ok(h.brain.urlsOf(alan.id).includes(`ORCID https://orcid.org/${OTHER_ORCID}`));
+    assert.equal(pubkbBlockOf(h.brain.notes.get(alan.id)!), `orcid: ${OTHER_ORCID}\nopenalex: A2`);
+    assert.ok(h.brain.notes.get(alan.id)!.endsWith('Met him at the conference.\n'), "the human's part of the note stays");
+
+    const again = await h.call('pubkb_verify_person', { person: alan.id, orcid: OTHER_ORCID });
+    assert.deepEqual([again.result, again.usage.thebrain.writes], ['exists', 0]);
+
+    // A different ORCID on the thought, an ORCID another thought carries, or OpenAlex disagreeing: nothing changes.
+    const writes = h.brain.client.usage.writes;
+    const clash = await h.call('pubkb_verify_person', { person: alan.id, orcid: THIRD_ORCID });
+    assert.equal(clash.result, 'refused');
+    assert.deepEqual(clash.orcids, [OTHER_ORCID]);
+    const personType = h.brain.byName('Person', 2)[0]!.id;
+    const grace = h.brain.add({ name: 'Grace Hopper', kind: 1, typeId: personType });
+    assert.match((await h.call('pubkb_verify_person', { person: grace, orcid: ADA_ORCID })).reason, /another thought carries this ORCID/);
+    assert.equal(h.brain.client.usage.writes, writes);
+    const carol = h.brain.add({ name: 'Carol Shaw', kind: 1, typeId: personType });
+    await h.brain.client.addUrl(BRAIN_ID, carol, 'https://openalex.org/A3', 'OpenAlex');
+    const writes2 = h.brain.client.usage.writes;
+    const disagree = await h.call('pubkb_verify_person', { person: 'A3', orcid: OTHER_ORCID });
+    assert.equal(disagree.thoughtId, carol);
+    assert.match(disagree.reason, new RegExp(`OpenAlex lists a different ORCID for A3 \\(${THIRD_ORCID}\\)`));
+    assert.equal(h.brain.client.usage.writes, writes2);
+    assert.deepEqual(h.brain.tagsOf(ada.id), ['Verified']);
+
+    // Names and bad ORCIDs aren't accepted; a Publication isn't a Person.
+    assert.match((await h.call('pubkb_verify_person', { person: 'Alan Turing', orcid: OTHER_ORCID })).error, /A name doesn't identify a person/);
+    assert.match((await h.call('pubkb_verify_person', { person: alan.id, orcid: '0000-0001-5109-3701' })).error, /isn't a valid ORCID/);
+    assert.match((await h.call('pubkb_verify_person', { person: await h.thoughtOf('W100'), orcid: THIRD_ORCID })).reason, /isn't a Person thought/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_ingest: the PDF of a Resolved stub upgrades it to Verified, on the same thought', { skip: noPoppler }, async () => {
+  const h = await harness();
+  try {
+    const stub = await h.call('pubkb_add', { identifier: '10.5555/jsr.2022.7' });
+    assert.deepEqual(h.brain.tagsOf(stub.thoughtId), ['2022', 'Resolved']);
+
+    const pdf = makePdf({
+      pages: [
+        ['arXiv:2103.00003v1 [cs.LG] 3 Mar 2021', W300.title!, 'Ada Lovelace and Alan Turing', 'Abstract', 'We count nothing.', '1 Introduction', 'Body text.'],
+        ['References', '[1] Someone else. doi:10.9999/cited.1'],
+      ],
+    });
+    await writeFile(path.join(h.paths.ingest, 'counting.pdf'), pdf);
+    const r = await h.call('pubkb_ingest', {});
+    assert.equal(r.results.length, 1);
+    const [res] = r.results;
+    assert.equal(res.result, 'upgraded');
+    assert.equal(res.key, 'W300');
+    assert.equal(res.thoughtId, stub.thoughtId);
+    assert.equal(res.brain.upgradedFrom, 'Resolved');
+    assert.ok(res.brain.changes.includes('took off the Resolved tag'));
+    assert.deepEqual(h.brain.tagsOf(stub.thoughtId), ['2021', '2022', 'Preprint', 'Verified']);
+    assert.equal(h.brain.byName('Resolved', 4).length, 1, 'the tag itself stays');
+    assert.equal(await h.thoughtOf('W300'), stub.thoughtId);
+    assert.equal(h.brain.byName(W300.title!).length, 1);
+    assert.equal((await h.call('pubkb_get', { work: 'W300' })).status, 'verified');
+
+    // The inbox is empty now; a missing path is the caller's mistake.
+    assert.equal((await h.call('pubkb_ingest', {})).note, `No PDFs in the inbox.`);
+    assert.match((await h.call('pubkb_ingest', { path: 'ingest/nothing.pdf' })).error, /No such file or folder/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', async () => {
+  const repo = await makeRepo({ env: '' });
+  const lib = path.join(repo.root, 'library');
+  await mkdir(lib);
+  try {
+    const child = spawn(process.execPath, [path.join(REPO, 'src', 'cli.ts'), 'mcp'], {
+      env: { ...process.env, PUBKB_HOME: repo.root, PUBKB_LIBRARY_DIR: lib, OPENALEX_API_KEY: '', THEBRAIN_API_KEY: '', THEBRAIN_API_URL: '' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    const send = (msg: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
+    send({ method: 'notifications/initialized' });
+    send({ id: 2, method: 'tools/list' });
+    send({ id: 3, method: 'tools/call', params: { name: 'pubkb_find', arguments: { query: 'anything at all' } } });
+    const deadline = Date.now() + 15_000;
+    while (!/"id":3/.test(stdout) && Date.now() < deadline && child.exitCode === null) await new Promise((r) => setTimeout(r, 50));
+    child.stdin.end();
+    await new Promise((r) => child.once('exit', r));
+
+    const lines = stdout.split('\n').filter(Boolean);
+    assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
+    for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
+    const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
+    assert.equal(list.result.tools.length, 10);
+    const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
+    assert.deepEqual(found.matches, []);
+    assert.match(stderr, /pubkb mcp: serving the library/);
+  } finally {
+    await repo.cleanup();
+  }
+});

@@ -121,6 +121,23 @@ export class TheBrainClient {
     return r.id;
   }
 
+  /**
+   * Thoughts whose name matches. The app's search index lags its writes by up
+   * to 15 s, so a thought made just now may be missing: never conclude from a
+   * search that something doesn't exist. Find by ID or by identifier URL instead.
+   */
+  async searchNames(brainId: string, query: string, maxResults = 30): Promise<Thought[]> {
+    const params = new URLSearchParams({ queryText: query, maxResults: String(maxResults), onlySearchThoughtNames: 'true' });
+    const hits = await this.#get<{ sourceThought?: Thought | null; isFromOtherBrain?: boolean }[]>(`v2/search/${enc(brainId)}?${params}`);
+    const seen = new Set<string>();
+    return hits.flatMap((h) => {
+      const t = h.sourceThought;
+      if (!t || h.isFromOtherBrain || seen.has(t.id)) return [];
+      seen.add(t.id);
+      return [t];
+    });
+  }
+
   // ---- Links ---------------------------------------------------------------
 
   async getLink(brainId: string, a: string, b: string): Promise<Link | undefined> {
