@@ -541,7 +541,8 @@ export function isPreprintOnly(work: Work): boolean {
   return !(work.locations ?? []).some((l) => l.is_published && l.source?.type !== 'repository');
 }
 
-function sharesAuthor(a: Work, b: Work): boolean {
+/** True when two works share an author: by OpenAlex author ID, or failing that by surname. */
+export function sharesAuthor(a: Work, b: Work): boolean {
   const ids = new Set((a.authorships ?? []).map((x) => x.author.id).filter(Boolean));
   if ((b.authorships ?? []).some((x) => x.author.id && ids.has(x.author.id))) return true;
   // Author IDs can differ between two records of one paper; fall back to surnames.

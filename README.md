@@ -11,9 +11,10 @@ identifying the paper, fetching open metadata, extracting the text and abstract,
 filing the PDF, and adding the thought and its links. You do the vetting: you
 choose every paper and download it yourself.
 
-> **Status:** phases 0–2 done (config, library folders, `pubkb doctor`,
+> **Status:** phases 0–3 done (config, library folders, `pubkb doctor`,
 > `pubkb serve` and `pubkb service` to run it at login on macOS, the OpenAlex
-> client and its cache). See [PLAN.md](PLAN.md).
+> and arXiv clients and their caches, and `pubkb ingest`, which files PDFs
+> in the library but doesn't write to the brain yet). See [PLAN.md](PLAN.md).
 
 ## The three parts
 
@@ -58,13 +59,13 @@ PubKB/
 ├── .env.example           template for secrets (.env is git-ignored)
 ├── library/               git-ignored except its README
 │   ├── ingest/            drop PDFs here
-│   └── data/              pdf/ text/ abstract/ meta/ cache/
+│   └── data/              pdf/ text/ abstract/ meta/ cache/ (openalex/, arxiv/)
 ├── src/
 │   ├── cli.ts             the `pubkb` command
 │   ├── doctor.ts          `pubkb doctor`
 │   ├── serve.ts           `pubkb serve`
 │   ├── service.ts         `pubkb service` (launchd agent for `pubkb serve`, macOS)
-│   └── core/              config, library, meta files, URLs, pdftotext, OpenAlex and TheBrain clients
+│   └── core/              config, library, meta files, URLs, Poppler, ingest, OpenAlex, arXiv and TheBrain clients
 └── test/                  node:test suite (synthetic PDFs only)
 ```
 
@@ -109,8 +110,36 @@ PubKB is meant to work for anyone, starting from an empty folder.
 6. Start `pubkb serve` and leave it running (Ctrl-C stops it; `--quiet` turns
    off the request log), or on macOS run `pubkb service install` once so it
    starts at every login (see below). Open `http://localhost:<port>/` to see
-   the library. Drop PDFs into the library's `ingest/` folder, and ask your
-   agent to "ingest the inbox."
+   the library. Drop PDFs into the library's `ingest/` folder, and run
+   `pubkb ingest` (or, once the MCP server is built, ask your agent to "ingest
+   the inbox"). See "Ingesting PDFs" below.
+
+## Ingesting PDFs
+
+```sh
+pubkb ingest                      # every PDF in the inbox
+pubkb ingest ~/Downloads/x.pdf    # one PDF; it's copied, and the original stays put
+pubkb ingest --json               # the results as JSON
+pubkb ingest ingest/review/x.pdf --id 10.1234/abcd   # file a reviewed PDF as this work
+```
+
+For each PDF, ingest finds the paper's own DOI or arXiv ID on its first page
+(arXiv's margin stamp, a journal's DOI line, the PDF's metadata) and looks it
+up in OpenAlex. It checks that the work's title is printed on page 1. Then it
+writes the extracted text, the abstract (arXiv's, or clipped from the PDF) and
+the meta file, and moves the PDF to `data/pdf/<key>.pdf`. Each file gets one
+result:
+
+- `added`: filed in the library.
+- `replaced`: the published version replaced a preprint already filed.
+- `exists`: the same PDF is already in the library, so nothing changed.
+- `review`: pubkb couldn't be sure which paper this is, or the library already
+  has a PDF of this work. It moves the PDF to `ingest/review/` with a note
+  that lists the candidates. Choose one and run ingest again with `--id`.
+
+Ingest never downloads a PDF and doesn't write to the brain yet (phase 4). It
+needs `pdfinfo` (part of Poppler, like `pdftotext`). The details are in
+[docs/DATA-MODEL.md](docs/DATA-MODEL.md#ingest).
 
 ## Running `pubkb serve` at login (macOS)
 

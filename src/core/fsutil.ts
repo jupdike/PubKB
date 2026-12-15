@@ -10,15 +10,25 @@ import path from 'node:path';
  * every write. Creates the folder when `mkdirs` is set.
  */
 export async function writeJsonAtomic(file: string, value: unknown, opts: { mkdirs?: boolean } = {}): Promise<void> {
+  await writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, opts);
+}
+
+/** Writes a file atomically, as writeJsonAtomic does. Replaces any file already there. */
+export async function writeFileAtomic(file: string, data: string | Uint8Array, opts: { mkdirs?: boolean } = {}): Promise<void> {
   const dir = path.dirname(file);
   if (opts.mkdirs) await mkdir(dir, { recursive: true });
-  const tmp = path.join(dir, `.${path.basename(file)}.${randomBytes(4).toString('hex')}.tmp`);
+  const tmp = tempName(file);
   try {
-    await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`);
+    await writeFile(tmp, data);
     await rename(tmp, file);
   } finally {
     await rm(tmp, { force: true });
   }
+}
+
+/** A hidden temporary name beside `file`, in the same folder (so a rename onto `file` stays on one device). */
+export function tempName(file: string): string {
+  return path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(4).toString('hex')}.tmp`);
 }
 
 /** Parsed JSON, or undefined when the file is missing or isn't valid JSON. */

@@ -38,3 +38,26 @@ export const json = (status: number, body: unknown) =>
 export function refused(): never {
   throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
 }
+
+/** An arXiv API Atom entry, as export.arxiv.org shapes it (trimmed). */
+export function atomEntry(id: string, extra: { title?: string; summary?: string; doi?: string; published?: string; version?: number } = {}): string {
+  return `<entry>
+    <id>http://arxiv.org/abs/${id}v${extra.version ?? 2}</id>
+    <updated>2021-02-03T00:00:00Z</updated>
+    <published>${extra.published ?? '2021-01-04T18:00:00Z'}</published>
+    <title>${extra.title ?? 'A Synthetic Study of\n  Imaginary Graphs'}</title>
+    <summary>  ${extra.summary ?? 'We study imaginary graphs &amp; their\n  absent edges.'}\n</summary>
+    <author><name>Ada Lovelace</name></author>
+    <author><name>Alan Turing</name><arxiv:affiliation>Somewhere</arxiv:affiliation></author>
+    ${extra.doi ? `<arxiv:doi>${extra.doi}</arxiv:doi>` : ''}
+    <arxiv:primary_category xmlns:arxiv="http://arxiv.org/schemas/atom" term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+  </entry>`;
+}
+
+export function atomFeed(...entries: string[]): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <title>arXiv Query</title>
+  ${entries.join('\n')}
+</feed>`;
+}

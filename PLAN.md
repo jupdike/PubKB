@@ -18,10 +18,11 @@ Each phase ends with something that works on its own.
    source (venue) ID; finding the published version of a preprint;
    batched fetches of referenced works; an on-disk cache; rate limiting. Check
    the endpoints against the current OpenAlex docs.
-3. **Ingest without the brain.** PDF → SHA-256 → find a DOI or arXiv ID in the
+3. ✅ **Ingest without the brain.** PDF → SHA-256 → find a DOI or arXiv ID in the
    text → resolve in OpenAlex → write meta, text and abstract → move the PDF to
    `data/pdf/<key>.pdf`. When the match is uncertain, the PDF goes to
-   `ingest/review/`.
+   `ingest/review/`. Abstracts come from the arXiv API (cached in
+   `data/cache/arxiv/`) or are clipped from the PDF. See DATA-MODEL.md, "Ingest".
 4. **Brain writer.** `pubkb init` (types, tags, link types). Idempotent
    create-or-upgrade for Publication, Person, Organization and Venue thoughts.
    The `pubkb` note block. Local and public URL attachments, and the arXiv
@@ -59,6 +60,15 @@ Each phase ends with something that works on its own.
       inbox are git-ignored there. That makes it a versioned backup from which the
       brain can be rebuilt. If it's ever made public, first strip what's personal
       or machine-specific: `pdf.source`, `pdf.addedAt` and `brain.thoughtId`.
+
+- [x] **arXiv cache: `data/cache/arxiv/`.** One JSON file per paper (raw Atom
+      plus the parsed entry), beside `cache/openalex/`. See DATA-MODEL.md.
+- [x] **`pdf.source` without a URL: `file:<original file name>`.** No folder,
+      so no local path. It's still personal, like `pdf.addedAt`.
+- [x] **A second PDF of a work already in the library** replaces the first
+      only when it upgrades a preprint to the published version. The preprint's
+      PDF is kept in `ingest/review/`. Anything else (another arXiv revision,
+      say) goes to review for the human.
 
 ## Open decisions
 

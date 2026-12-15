@@ -5,10 +5,12 @@ export interface SyntheticPdfOptions {
   /** One array of lines per page. */
   pages: string[][];
   fontSize?: number;
+  /** Document information dictionary entries, e.g. { Title: '…', doi: '10.…' }. */
+  info?: Record<string, string>;
 }
 
 /** Makes a PDF with Helvetica text. Lines must be printable ASCII. */
-export function makePdf({ pages, fontSize = 12 }: SyntheticPdfOptions): Buffer {
+export function makePdf({ pages, fontSize = 12, info }: SyntheticPdfOptions): Buffer {
   if (pages.length === 0) throw new Error('A PDF needs at least one page.');
   const leading = Math.round(fontSize * 1.25);
 
@@ -28,6 +30,12 @@ export function makePdf({ pages, fontSize = 12 }: SyntheticPdfOptions): Buffer {
     );
   });
 
+  let infoRef = '';
+  if (info && Object.keys(info).length > 0) {
+    objects.push(`<< ${Object.entries(info).map(([k, v]) => `/${k.replace(/[^A-Za-z0-9]/g, '')} (${escapeText(v)})`).join(' ')} >>`);
+    infoRef = ` /Info ${objects.length} 0 R`;
+  }
+
   let pdf = '%PDF-1.4\n';
   const offsets: number[] = [];
   objects.forEach((body, i) => {
@@ -37,7 +45,7 @@ export function makePdf({ pages, fontSize = 12 }: SyntheticPdfOptions): Buffer {
   const xrefAt = Buffer.byteLength(pdf, 'latin1');
   pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   pdf += offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('');
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R${infoRef} >>\nstartxref\n${xrefAt}\n%%EOF\n`;
   return Buffer.from(pdf, 'latin1');
 }
 

@@ -10,6 +10,10 @@ export interface WorkMeta {
   aliases?: string[];
   status?: 'verified' | 'resolved' | 'unresolved';
   version?: 'preprint' | 'published';
+  /** How `version` was decided, from the PDF's first page (or why it couldn't be). */
+  versionFrom?: string;
+  /** How ingest identified the PDF: which identifier, found where, or the title search. */
+  identifiedBy?: string;
   ids?: { openalex?: string; doi?: string; arxiv?: string };
   title?: string;
   year?: number;

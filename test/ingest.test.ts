@@ -1,0 +1,500 @@
+// End-to-end ingest runs on synthetic PDFs, through the real pdftotext and
+// pdfinfo, with every API answered by a fake fetch. No real paper, no network.
+
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { ArxivClient } from '../src/core/arxiv.ts';
+import { buildMeta, type IngestContext, type IngestResult, ingest } from '../src/core/ingest.ts';
+import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
+import { readMeta } from '../src/core/meta.ts';
+import { OpenAlexClient, type Work } from '../src/core/openalex.ts';
+import { popplerVersion } from '../src/core/pdftotext.ts';
+import { makePdf } from '../src/core/synthetic-pdf.ts';
+import { atomEntry, atomFeed, fakeFetch, json } from './helpers.ts';
+
+const skip = (await popplerVersion()) ? false : 'pdftotext is not installed';
+
+// ---- Fixtures --------------------------------------------------------------
+
+const TITLE = 'A Synthetic Study of Imaginary Graphs';
+const ARXIV_SOURCE = { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository', is_preprint_repository: true };
+const JOURNAL = { id: 'https://openalex.org/S1001', display_name: 'Journal of Synthetic Results', type: 'journal' };
+const authorships: Work['authorships'] = [
+  {
+    author: { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: 'https://orcid.org/0000-0002-1825-0097' },
+    institutions: [{ id: 'https://openalex.org/I1', display_name: 'Analytical Engine Lab' }],
+  },
+  { author: { id: 'https://openalex.org/A2', display_name: 'Alan Turing', orcid: null }, institutions: [] },
+];
+const arxivLocation = (id: string) => ({ source: ARXIV_SOURCE, landing_page_url: `https://arxiv.org/abs/${id}`, is_published: false, version: 'submittedVersion' as const });
+
+/** Only a preprint: OpenAlex knows no published version. */
+const PREPRINT: Work = {
+  id: 'https://openalex.org/W100',
+  doi: 'https://doi.org/10.48550/arxiv.2101.00001',
+  title: TITLE,
+  publication_year: 2021,
+  publication_date: '2021-01-04',
+  type: 'preprint',
+  authorships,
+  primary_location: arxivLocation('2101.00001'),
+  locations: [arxivLocation('2101.00001')],
+  referenced_works: ['https://openalex.org/W9', 'https://openalex.org/W8'],
+};
+
+/** A preprint merged into its published record: arXiv is one of its locations. */
+const MERGED: Work = {
+  id: 'https://openalex.org/W300',
+  doi: 'https://doi.org/10.5555/jsr.2022.7',
+  title: 'Counting Nothing Carefully in Synthetic Graphs',
+  publication_year: 2022,
+  publication_date: '2022-05-10',
+  type: 'article',
+  authorships,
+  primary_location: { source: JOURNAL, is_published: true, version: 'publishedVersion', doi: 'https://doi.org/10.5555/jsr.2022.7' },
+  locations: [
+    { source: JOURNAL, is_published: true, version: 'publishedVersion', doi: 'https://doi.org/10.5555/jsr.2022.7' },
+    arxivLocation('2103.00003'),
+  ],
+  referenced_works: ['https://openalex.org/W100'],
+};
+
+/** Published only, no arXiv: the abstract comes from the PDF. */
+const JOURNAL_ONLY: Work = {
+  id: 'https://openalex.org/W200',
+  doi: 'https://doi.org/10.5555/jsr.2021.42',
+  title: 'Edges We Never Drew',
+  publication_year: 2021,
+  publication_date: '2021-09-01',
+  type: 'article',
+  authorships,
+  primary_location: { source: JOURNAL, is_published: true, version: 'publishedVersion' },
+  locations: [{ source: JOURNAL, is_published: true, version: 'publishedVersion' }],
+  referenced_works: [],
+};
+
+/** Found by title search only. */
+const BY_TITLE: Work = {
+  id: 'https://openalex.org/W400',
+  title: 'Pebbles on an Infinite Beach of Numbers',
+  publication_year: 2019,
+  type: 'article',
+  authorships,
+  primary_location: { source: JOURNAL, is_published: true },
+};
+
+const body = (lines: number) => Array.from({ length: lines }, (_, i) => `Body line ${i + 1}: graphs are everywhere except in this test.`);
+
+function arxivPdf(id: string, title: string, version = 2): Buffer {
+  return makePdf({
+    pages: [
+      [
+        `arXiv:${id}v${version} [cs.LG] 3 Feb 2021`,
+        title,
+        'Ada Lovelace and Alan Turing',
+        'Abstract',
+        'We study imaginary graphs that exist only in test suites.',
+        '1 Introduction',
+        ...body(5),
+      ],
+      ['References', '[1] B. Other. A cited work. doi:10.9999/cited.1 arXiv:1801.00002'],
+    ],
+  });
+}
+
+function journalPdf(doi: string, title: string, extra: string[] = []): Buffer {
+  return makePdf({
+    pages: [
+      [
+        'Journal of Synthetic Results 12 (2021) 1-20',
+        `doi:${doi}`,
+        title,
+        'Ada Lovelace and Alan Turing',
+        'Abstract. We draw no edges and count them carefully, then we count them again',
+        'to be sure, and the count is still zero.',
+        'Keywords: graphs, nothing',
+        '1 Introduction',
+        ...extra,
+        ...body(5),
+      ],
+      ['References', '[1] doi:10.9999/cited.2'],
+    ],
+  });
+}
+
+// ---- Harness ----------------------------------------------------------------
+
+interface Harness {
+  root: string;
+  lib: string;
+  paths: ReturnType<typeof libraryPaths>;
+  ctx: IngestContext;
+  openalexCalls: { url: string }[];
+  arxivCalls: { url: string }[];
+  /** Puts a PDF in the inbox. */
+  drop: (name: string, pdf: Buffer) => Promise<string>;
+  run: (target?: string, opts?: { id?: string }) => Promise<IngestResult[]>;
+  cleanup: () => Promise<void>;
+}
+
+async function harness(searchResults: (filter: string) => Work[] = () => []): Promise<Harness> {
+  const root = await mkdtemp(path.join(tmpdir(), 'pubkb-ingest-'));
+  const lib = path.join(root, 'library');
+  await mkdir(lib);
+  await ensureLibraryDirs(lib);
+  const paths = libraryPaths(lib);
+
+  const works = [PREPRINT, MERGED, JOURNAL_ONLY, BY_TITLE];
+  const openalexFetch = fakeFetch((url) => {
+    const p = decodeURIComponent(url.pathname);
+    if (p === '/works') return json(200, { meta: { count: 0 }, results: searchResults(url.searchParams.get('filter') ?? '') });
+    const arxiv = /^\/works\/arxiv:(.+)$/.exec(p)?.[1];
+    const doi = /^\/works\/doi:(.+)$/.exec(p)?.[1];
+    const w = /^\/works\/(W\d+)$/.exec(p)?.[1];
+    const found = works.find(
+      (x) =>
+        (arxiv && x.locations?.some((l) => l.landing_page_url === `https://arxiv.org/abs/${arxiv}`)) ||
+        (doi && x.doi?.toLowerCase() === `https://doi.org/${doi}`) ||
+        (w && x.id.endsWith(`/${w}`)),
+    );
+    return found ? json(200, found) : json(404, { error: 'not found' });
+  });
+  const arxivFetch = fakeFetch((url) => {
+    const id = url.searchParams.get('id_list')!;
+    const titles: Record<string, string> = { '2101.00001': TITLE, '2103.00003': MERGED.title! };
+    const feed = titles[id] ? atomFeed(atomEntry(id, { title: titles[id] })) : atomFeed();
+    return new Response(feed, { status: 200 });
+  });
+
+  let t = 0;
+  const ctx: IngestContext = {
+    libraryDir: lib,
+    publicAbstracts: 'arxiv-cc0',
+    textExtraction: 'pdftotext -layout',
+    openalex: new OpenAlexClient({ apiKey: 'test-key', cacheDir: paths.openalexCache, fetch: openalexFetch, sleep: async () => {} }),
+    arxiv: new ArxivClient({ cacheDir: paths.arxivCache, fetch: arxivFetch, now: () => t, sleep: async (ms) => void (t += ms) }),
+    now: () => new Date('2026-12-14T12:00:00Z'),
+  };
+  return {
+    root,
+    lib,
+    paths,
+    ctx,
+    openalexCalls: openalexFetch.calls,
+    arxivCalls: arxivFetch.calls,
+    drop: async (name, pdf) => {
+      const file = path.join(paths.ingest, name);
+      await writeFile(file, pdf);
+      return file;
+    },
+    run: (target, opts) => ingest(target, ctx, opts),
+    cleanup: () => rm(root, { recursive: true, force: true }),
+  };
+}
+
+/** The member of IngestResult whose `result` can be T ('added' and 'replaced' share one). */
+type ResultOf<T, R = IngestResult> = R extends { result: infer K } ? (T extends K ? R : never) : never;
+
+function one<T extends IngestResult['result']>(results: IngestResult[], kind: T): ResultOf<T> {
+  assert.equal(results.length, 1, JSON.stringify(results));
+  const [r] = results;
+  assert.equal(r!.result, kind, JSON.stringify(r));
+  return r as ResultOf<T>;
+}
+
+// ---- Tests ------------------------------------------------------------------
+
+test('an arXiv preprint: identified by its stamp, filed under its W-id, abstract from arXiv', { skip }, async () => {
+  const h = await harness();
+  try {
+    const pdf = arxivPdf('2101.00001', TITLE);
+    await h.drop('my download.pdf', pdf);
+    const r = one(await h.run(), 'added');
+    assert.equal(r.key, 'W100');
+    assert.equal(r.version, 'preprint');
+    assert.equal(r.versionFrom, 'arXiv stamp on page 1 (arXiv:2101.00001v2)');
+    assert.equal(r.identifiedBy, 'arXiv stamp on page 1 (arXiv:2101.00001)');
+    assert.equal(r.abstract, 'arxiv');
+    assert.equal(r.sourceRemoved, true);
+
+    // Files: PDF moved, text and abstract written, inbox empty.
+    assert.deepEqual(await readFile(h.paths.pdf('W100')), pdf);
+    assert.match(await readFile(h.paths.text('W100'), 'utf8'), /graphs are everywhere/);
+    assert.equal(await readFile(h.paths.abstract('W100'), 'utf8'), 'We study imaginary graphs & their absent edges.\n');
+    assert.deepEqual((await readdir(h.paths.ingest)).filter((n) => n !== 'review'), []);
+    assert.deepEqual(await readdir(h.paths.review), []);
+    assert.ok(existsSync(path.join(h.paths.arxivCache, '2101.00001.json')));
+
+    const meta = await readMeta(h.lib, 'W100');
+    assert.deepEqual(meta.ids, { openalex: 'W100', doi: '10.48550/arxiv.2101.00001', arxiv: '2101.00001' });
+    assert.equal(meta.status, 'verified');
+    assert.equal(meta.title, TITLE);
+    assert.equal(meta.year, 2021);
+    assert.deepEqual(meta.years, { arxiv: 2021 });
+    assert.deepEqual(meta.authors, [
+      { position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: '0000-0002-1825-0097', institutions: ['I1'] },
+      { position: 2, name: 'Alan Turing', openalex: 'A2' },
+    ]);
+    assert.equal(meta.venue, undefined, 'arXiv is a repository, not a venue');
+    assert.deepEqual(meta.references, ['W9', 'W8']);
+    assert.equal(meta.pdf?.file, 'pdf/W100.pdf');
+    assert.equal(meta.pdf?.source, 'file:my download.pdf');
+    assert.equal(meta.pdf?.addedAt, '2026-12-14T12:00:00.000Z');
+    assert.equal(meta.pdf?.pages, 2);
+    assert.match(meta.pdf?.sha256 ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(meta.text?.status, 'ok');
+    assert.equal(meta.text?.tool, 'pdftotext -layout');
+    assert.deepEqual(meta.abstract, { file: 'abstract/W100.md', source: 'arxiv', public: true });
+    // Hard rule 1 in spirit: meta holds no text or abstract.
+    assert.doesNotMatch(JSON.stringify(meta), /imaginary graphs &|graphs are everywhere/);
+
+    // The reference list's DOI and arXiv ID were never looked up.
+    assert.ok(!h.openalexCalls.some((c) => /cited|1801\.00002/.test(decodeURIComponent(c.url))));
+
+    // The same bytes again: exists, nothing changes, the file stays in the inbox.
+    const again = await h.drop('copy of it.pdf', pdf);
+    const callsBefore = h.openalexCalls.length;
+    const e = one(await h.run(), 'exists');
+    assert.equal(e.key, 'W100');
+    assert.ok(existsSync(again));
+    assert.equal(h.openalexCalls.length, callsBefore);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a journal PDF: the DOI on page 1 identifies it; venue set, abstract clipped from the PDF', { skip }, async () => {
+  const h = await harness();
+  try {
+    await h.drop('edges.pdf', journalPdf('10.5555/jsr.2021.42', 'Edges We Never Drew'));
+    const r = one(await h.run(), 'added');
+    assert.equal(r.key, 'W200');
+    assert.equal(r.version, 'published');
+    assert.equal(r.versionFrom, 'the published DOI 10.5555/jsr.2021.42 is printed on page 1');
+    assert.equal(r.abstract, 'pdf');
+    assert.equal(
+      await readFile(h.paths.abstract('W200'), 'utf8'),
+      'We draw no edges and count them carefully, then we count them again to be sure, and the count is still zero.\n',
+    );
+    const meta = await readMeta(h.lib, 'W200');
+    assert.deepEqual(meta.venue, { openalex: 'S1001', name: 'Journal of Synthetic Results', type: 'journal' });
+    assert.deepEqual(meta.abstract, { file: 'abstract/W200.md', source: 'pdf', public: false });
+    assert.deepEqual(meta.years, { published: 2021 });
+    assert.equal(h.arxivCalls.length, 0, 'no arXiv ID, no arXiv call');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a published version replaces a preprint of the same work; another preprint goes to review', { skip }, async () => {
+  const h = await harness();
+  try {
+    // The preprint first: arXiv's record is merged into the published work, so the key is W300.
+    const preprint = arxivPdf('2103.00003', MERGED.title!);
+    await h.drop('preprint.pdf', preprint);
+    const first = one(await h.run(), 'added');
+    assert.equal(first.key, 'W300');
+    assert.equal(first.version, 'preprint');
+    const before = await readMeta(h.lib, 'W300');
+    assert.equal(before.year, 2021, 'the earliest date: arXiv v1');
+    assert.deepEqual(before.years, { arxiv: 2021, published: 2022 });
+    assert.deepEqual(before.discrepancies, ['arXiv v1 2021-01-04; published 2022-05-10 (Journal of Synthetic Results)']);
+    assert.equal(before.ids?.arxiv, '2103.00003');
+
+    // Then the published PDF.
+    await h.drop('published.pdf', journalPdf('10.5555/jsr.2022.7', MERGED.title!));
+    const r = one(await h.run(), 'replaced');
+    assert.equal(r.key, 'W300');
+    assert.equal(r.version, 'published');
+    assert.equal(r.previous?.version, 'preprint');
+    assert.match(r.previous?.keptAs ?? '', /^ingest\/review\/W300-preprint-[0-9a-f]{8}\.pdf$/);
+    assert.deepEqual(await readFile(path.join(h.lib, r.previous!.keptAs)), preprint);
+    assert.ok(existsSync(path.join(h.lib, r.previous!.keptAs.replace(/\.pdf$/, '.md'))));
+    const after = await readMeta(h.lib, 'W300');
+    assert.equal(after.version, 'published');
+    assert.notEqual(after.pdf?.sha256, before.pdf?.sha256);
+    assert.equal(after.pdf?.source, 'file:published.pdf');
+    assert.equal(after.abstract?.source, 'arxiv', 'the work has an arXiv ID, so arXiv still gives the abstract');
+
+    // Another arXiv revision: not an upgrade, so review, and nothing in data/ changes.
+    await h.drop('v3.pdf', arxivPdf('2103.00003', MERGED.title!, 3));
+    const rev = one(await h.run(), 'review');
+    assert.equal(rev.key, 'W300');
+    assert.match(rev.reason, /already has a PDF of this work \(W300, published\)/);
+    assert.equal(rev.movedTo, 'ingest/review/v3.pdf');
+    assert.equal((await readMeta(h.lib, 'W300')).pdf?.sha256, after.pdf?.sha256);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('no identifier: one clear title-search match is accepted', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY, BY_TITLE]));
+  try {
+    await h.drop(
+      'pebbles.pdf',
+      makePdf({ pages: [['Pebbles on an Infinite Beach of Numbers', 'Ada Lovelace', 'Abstract', 'Pebbles, counted.', '1 Introduction', ...body(4)]] }),
+    );
+    const r = one(await h.run(), 'added');
+    assert.equal(r.key, 'W400');
+    assert.equal(r.identifiedBy, 'title search ("Pebbles on an Infinite Beach of Numbers")');
+    assert.equal(r.version, undefined);
+    assert.match(r.versionFrom, /^not determined/);
+    const meta = await readMeta(h.lib, 'W400');
+    assert.equal(meta.version, undefined);
+    assert.deepEqual(meta.discrepancies, ['Identified by title alone: no identifier on pages 1–2 matched.']);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("uncertain: no identifier and no title match goes to review with a note; --id then ingests it", { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY]));
+  try {
+    await h.drop(
+      'mystery.pdf',
+      makePdf({
+        pages: [
+          ['An Unindexed Note on Pebbles and Beaches', 'A. Nonymous', '1 Introduction', ...body(4)],
+          ['References', '[1] doi:10.5555/jsr.2021.42'],
+        ],
+      }),
+    );
+    const r = one(await h.run(), 'review');
+    assert.equal(r.movedTo, 'ingest/review/mystery.pdf');
+    assert.equal(r.note, 'ingest/review/mystery.md');
+    assert.match(r.reason, /no title search result/);
+    assert.deepEqual(r.candidates.map((c) => c.key), ['W200']);
+    const note = await readFile(path.join(h.lib, r.note), 'utf8');
+    assert.match(note, /W200, "Edges We Never Drew", 2021, doi:10\.5555\/jsr\.2021\.42: title search: title isn't on page 1/);
+    assert.match(note, /pubkb ingest "ingest\/review\/mystery\.pdf" --id/);
+    assert.doesNotMatch(note, new RegExp(h.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'no local paths in the note');
+    assert.deepEqual(await readdir(h.paths.metaDir), []);
+    assert.deepEqual(await readdir(path.join(h.lib, 'data', 'pdf')), []);
+    assert.ok(!h.openalexCalls.some((c) => c.url.includes('doi:10.5555')), 'the reference DOI was not looked up');
+
+    // The human chooses; the PDF and its note leave review/.
+    const added = one(await h.run(path.join(h.lib, r.movedTo), { id: 'W400' }), 'added');
+    assert.equal(added.key, 'W400');
+    assert.equal(added.identifiedBy, '--id W400 (chosen by the human)');
+    assert.deepEqual(await readdir(h.paths.review), []);
+    assert.deepEqual((await readMeta(h.lib, 'W400')).discrepancies, ["The title isn't on page 1; the human chose W400."]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a DOI whose title is not on page 1 does not count', { skip }, async () => {
+  const h = await harness();
+  try {
+    // Page 1 prints another paper's DOI (a "see also" line), not its own.
+    await h.drop('other.pdf', journalPdf('10.5555/jsr.2021.42', 'Some Other Title Entirely Here'));
+    const r = one(await h.run(), 'review');
+    assert.match(r.candidates[0]!.note, /doi:10\.5555\/jsr\.2021\.42 \(DOI on page 1\): its title isn't on page 1/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a PDF with no text layer goes to review; with --id it is added with text unavailable', { skip }, async () => {
+  const h = await harness();
+  try {
+    await h.drop('scan.pdf', makePdf({ pages: [['.'], ['.']] }));
+    const r = one(await h.run(), 'review');
+    assert.match(r.reason, /no usable text layer/);
+
+    const added = one(await h.run(path.join(h.lib, r.movedTo), { id: '10.5555/jsr.2021.42' }), 'added');
+    assert.equal(added.text, 'unavailable');
+    const meta = await readMeta(h.lib, 'W200');
+    assert.deepEqual(meta.text, { status: 'unavailable', tool: 'pdftotext -layout', poppler: meta.text?.poppler });
+    assert.equal(existsSync(h.paths.text('W200')), false);
+    assert.equal(meta.abstract, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a PDF outside the inbox is copied and left where it was', { skip }, async () => {
+  const h = await harness();
+  try {
+    const outside = path.join(h.root, 'Downloads', 'paper.pdf');
+    await mkdir(path.dirname(outside));
+    await writeFile(outside, arxivPdf('2101.00001', TITLE));
+    const r = one(await h.run(outside), 'added');
+    assert.equal(r.sourceRemoved, false);
+    assert.ok(existsSync(outside));
+    assert.ok(existsSync(h.paths.pdf('W100')));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a leftover PDF from a crashed run is reused; different bytes are refused', { skip }, async () => {
+  const h = await harness();
+  try {
+    const pdf = arxivPdf('2101.00001', TITLE);
+    // A crash after the PDF was placed but before its meta file was written.
+    await copyFile(await h.drop('a.pdf', pdf), h.paths.pdf('W100'));
+    one(await h.run(), 'added');
+
+    // A stray file under the key with no meta: never overwritten.
+    const h2 = await harness();
+    try {
+      await writeFile(h2.paths.pdf('W100'), 'not this paper');
+      await h2.drop('a.pdf', pdf);
+      const e = one(await h2.run(), 'error');
+      assert.match(e.message, /already exists with different content/);
+      assert.equal(await readFile(h2.paths.pdf('W100'), 'utf8'), 'not this paper');
+      assert.deepEqual(await readdir(h2.paths.metaDir), []);
+    } finally {
+      await h2.cleanup();
+    }
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a file that is not a PDF is an error, and other inbox files are still ingested', { skip }, async () => {
+  const h = await harness();
+  try {
+    await h.drop('notes.pdf', Buffer.from('just text'));
+    await h.drop('real.pdf', arxivPdf('2101.00001', TITLE));
+    await writeFile(path.join(h.paths.ingest, 'readme.txt'), 'ignored');
+    const results = await h.run();
+    assert.deepEqual(results.map((r) => r.result), ['error', 'added']);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('buildMeta: venue from the DOI location; a YYYY-01-01 date is a year, not a discrepancy', () => {
+  // Shaped like a LIPIcs record: the primary location is a repository, and the
+  // proceedings location (the work's own DOI) isn't marked published.
+  const PROCEEDINGS = { id: 'https://openalex.org/S2002', display_name: 'Proceedings of Synthetic Things', type: 'journal' };
+  const work: Work = {
+    ...MERGED,
+    publication_date: '2022-01-01',
+    primary_location: { source: { id: 'https://openalex.org/S3003', display_name: 'A Repository', type: 'repository' }, is_published: true },
+    locations: [
+      { source: { id: 'https://openalex.org/S3003', display_name: 'A Repository', type: 'repository' }, is_published: true },
+      arxivLocation('2103.00003'),
+      { source: PROCEEDINGS, is_published: false, doi: MERGED.doi },
+    ],
+  };
+  const base = {
+    key: 'W300', aliases: [], keyWork: work, arxivId: '2103.00003', versionFrom: 'x', identifiedBy: 'x', notes: [],
+    pdf: { sha256: '0'.repeat(64), source: 'file:x.pdf', addedAt: '2026-01-01T00:00:00Z' },
+    text: 'ok' as const, textTool: 'pdftotext -layout',
+  };
+  const arxivEntry = { id: '2103.00003', version: 1, title: work.title!, summary: '', published: '2022-03-04T00:00:00Z', updated: '', authors: [] };
+  const meta = buildMeta({ ...base, arxivEntry });
+  assert.deepEqual(meta.venue, { openalex: 'S2002', name: 'Proceedings of Synthetic Things', type: 'journal' });
+  assert.deepEqual(meta.discrepancies, []);
+  // A real gap in years is still reported.
+  const later = buildMeta({ ...base, arxivEntry: { ...arxivEntry, published: '2021-03-04T00:00:00Z' } });
+  assert.deepEqual(later.discrepancies, ['arXiv v1 2021-03-04; published 2022-01-01 (Proceedings of Synthetic Things)']);
+});
