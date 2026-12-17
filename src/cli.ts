@@ -78,9 +78,7 @@ Commands:
                                         (--print: show the plist, change nothing)
     uninstall                           unload it and remove the plist
     restart                             restart it (after npm run build)
-    status                              show the agent and the port
-
-Planned (see PLAN.md): fan-out (expand_references, expand_cited_by, frontier).`;
+    status                              show the agent and the port`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
