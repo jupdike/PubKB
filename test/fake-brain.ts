@@ -1,7 +1,8 @@
 // An in-memory stand-in for TheBrain's local API (v2), covering the endpoints
 // pubkb uses and the behavior the spec documents: creating a tag under an
 // existing name answers that tag; a parent link to a type sets the type; two
-// thoughts have at most one link; a URL already on a thought answers 409.
+// thoughts have at most one link; a URL already on a thought answers 409; a
+// link type is found by name, ignoring case, or created.
 
 import { randomUUID } from 'node:crypto';
 import { TheBrainClient } from '../src/core/thebrain.ts';
@@ -19,6 +20,13 @@ interface L {
   thoughtIdB: string;
   relation: number;
   meaning: number;
+  typeId?: string;
+  direction?: number;
+}
+interface LT {
+  id: string;
+  name: string;
+  direction: number;
 }
 interface A {
   id: string;
@@ -34,6 +42,9 @@ export class FakeBrain {
   readonly links: L[] = [];
   readonly notes = new Map<string, string>();
   readonly attachments: A[] = [];
+  readonly linkTypes: LT[] = [];
+  /** Like a brain whose plan has no link types: anything that names one answers 403. */
+  linkTypesUnavailable = false;
   readonly fetch = fakeFetch((url, init) => this.#route(url, init));
   readonly client = new TheBrainClient('http://localhost:11522/api/', 'test-key', this.fetch);
   /**
@@ -87,6 +98,19 @@ export class FakeBrain {
     return this.attachments.filter((a) => a.sourceId === id && a.type === 3).map((a) => `${a.name} ${a.location}`);
   }
 
+  /** The name of the link's type between two thoughts, if it has one. */
+  linkTypeOf(a: string, b: string): string | undefined {
+    const t = this.linkBetween(a, b)?.typeId;
+    return t ? this.linkTypes.find((x) => x.id === t)?.name : undefined;
+  }
+
+  /** Adds a link type directly, as the human would in the app. */
+  addLinkType(name: string): string {
+    const id = randomUUID();
+    this.linkTypes.push({ id, name, direction: -1 });
+    return id;
+  }
+
   linkBetween(a: string, b: string): L | undefined {
     return this.links.find((l) => (l.thoughtIdA === a && l.thoughtIdB === b) || (l.thoughtIdA === b && l.thoughtIdB === a));
   }
@@ -123,8 +147,46 @@ export class FakeBrain {
       return json(200, t);
     }
 
+    const paidOnly = json(403, { error: 'LinkTypesNeedPaidSubscription' });
+    if (area === 'link-types') {
+      if (this.linkTypesUnavailable) return paidOnly;
+      if (method === 'GET') return json(200, this.linkTypes.map((t) => ({ id: t.id, name: t.name, direction: t.direction, kind: 1, relation: 1 })));
+      if (method === 'POST') {
+        const found = this.linkTypes.find((t) => t.name.toLowerCase() === String(body.name).trim().toLowerCase());
+        if (found) return json(200, { id: found.id, name: found.name, created: false });
+        return json(200, { id: this.addLinkType(String(body.name).trim()), name: String(body.name).trim(), created: true });
+      }
+      if (method === 'PATCH') {
+        const t = this.linkTypes.find((x) => x.id === a);
+        if (!t) return notFound;
+        for (const op of body as { path: string; value: unknown }[]) {
+          if (op.path === '/direction') t.direction = Number(op.value);
+          if (op.path === '/name') t.name = String(op.value);
+        }
+        return json(200, t);
+      }
+    }
+
     if (area === 'links') {
-      if (method === 'POST') return json(200, { id: this.#link(body.thoughtIdA, body.thoughtIdB, body.relation) });
+      if (method === 'POST') {
+        if (body.typeId && this.linkTypesUnavailable) return paidOnly;
+        if (body.typeId && !this.linkTypes.some((t) => t.id === body.typeId)) return json(400, 'no such link type');
+        return json(200, { id: this.#link(body.thoughtIdA, body.thoughtIdB, body.relation, body.typeId) });
+      }
+      if (method === 'PATCH') {
+        const l = this.links.find((x) => x.id === a);
+        if (!l) return notFound;
+        for (const op of body as { op: string; path: string; value: unknown }[]) {
+          if (op.path !== '/typeId') return json(400, `fake brain: no patch for ${op.path}`);
+          if (op.op === 'remove') delete l.typeId;
+          else {
+            if (this.linkTypesUnavailable) return paidOnly;
+            if (!this.linkTypes.some((t) => t.id === op.value)) return json(400, 'no such link type');
+            l.typeId = String(op.value);
+          }
+        }
+        return new Response(null, { status: 200 });
+      }
       if (method === 'DELETE') {
         const i = this.links.findIndex((l) => l.id === a);
         if (i < 0) return notFound;
@@ -175,7 +237,7 @@ export class FakeBrain {
     return id;
   }
 
-  #link(a: string, b: string, relation: number): string {
+  #link(a: string, b: string, relation: number, typeId?: string): string {
     const ta = this.thoughts.get(a);
     const tb = this.thoughts.get(b);
     if (!ta || !tb) throw new Error('fake brain: link to a missing thought');
@@ -186,11 +248,11 @@ export class FakeBrain {
     const meaning = relation === 2 && tb.kind === 4 ? 5 : 1;
     const existing = this.linkBetween(a, b);
     if (existing) {
-      Object.assign(existing, { thoughtIdA: a, thoughtIdB: b, relation, meaning });
+      Object.assign(existing, { thoughtIdA: a, thoughtIdB: b, relation, meaning }, typeId ? { typeId } : {});
       return existing.id;
     }
     const id = randomUUID();
-    this.links.push({ id, thoughtIdA: a, thoughtIdB: b, relation, meaning });
+    this.links.push({ id, thoughtIdA: a, thoughtIdB: b, relation, meaning, ...(typeId ? { typeId } : {}) });
     return id;
   }
 
@@ -202,7 +264,8 @@ export class FakeBrain {
     return {
       activeThought: t,
       parents: mine.filter(isParent).map(other),
-      children: mine.filter(isChild).map(other),
+      // As the app answers: a type's instances are its children.
+      children: [...mine.filter(isChild).map(other), ...(t.kind === 2 ? [...this.thoughts.values()].filter((x) => x.typeId === t.id) : [])],
       jumps: mine.filter((l) => l.relation === 3).map(other),
       tags: mine.filter((l) => l.meaning === 5 && l.thoughtIdA === t.id).map(other),
       type: t.typeId ? this.thoughts.get(t.typeId) : null,

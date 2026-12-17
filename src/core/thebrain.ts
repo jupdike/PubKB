@@ -7,8 +7,9 @@
 // key and a brain the key can't open both return 401. An app too old to have
 // version 2 returns 404.
 //
-// The API has no endpoint for link types, so pubkb's links carry no type or
-// name for now (PLAN.md, "Link types").
+// Link types (v2/link-types) need a paid plan: without one, any request that
+// names a link type answers 403 with LinkTypesNeedPaidSubscription, which
+// becomes LinkTypesUnavailable here.
 
 import { type FetchFn, getJson, HttpError } from './http.ts';
 
@@ -21,6 +22,14 @@ export interface Brain {
 export const ThoughtKind = { Normal: 1, Type: 2, Tag: 4 } as const;
 /** From thought A to thought B: Child makes B a child of A, Parent makes B a parent of A. */
 export const Relation = { Child: 1, Parent: 2, Jump: 3 } as const;
+/**
+ * A link's arrow. Checked against the running app: a link with no arrow of its own answers -1, an
+ * arrow A → B answers 1 and B → A answers 3 (flags: 1 directed, 2 backward; 4 would be one-way). The
+ * app stores every parent-child link with the parent as A (relation 1), whichever relation made it,
+ * so A → B is parent → child. PATCH takes only `replace` for /direction, and refuses -1: an arrow
+ * set on a link can't be cleared back to "use the type's" through the API.
+ */
+export const LinkDirection = { Unset: -1, None: 0, AToB: 1, BToA: 3 } as const;
 
 export interface Thought {
   id: string;
@@ -40,6 +49,21 @@ export interface Link {
   typeId?: string | null;
   /** 1 ordinary, 2 type → instance, 3 type → subtype, 5 tag → tagged thought, 7 tag → subtag. */
   meaning?: number;
+  /** The arrow (LinkDirection). A link type's direction is what its links show unless they set their own. */
+  direction?: number;
+  kind?: number;
+}
+
+/** One JSON Patch operation, as PATCH v2/links and v2/link-types take them. */
+export interface PatchOp {
+  op: 'add' | 'replace' | 'remove';
+  path: string;
+  value?: unknown;
+}
+
+/** The brain's plan has no link types (HTTP 403, LinkTypesNeedPaidSubscription). */
+export class LinkTypesUnavailable extends Error {
+  override name = 'LinkTypesUnavailable';
 }
 
 export interface Attachment {
@@ -149,14 +173,34 @@ export class TheBrainClient {
    * most one link, and posting a pair that has one changes that link, so
    * callers check first.
    */
-  async createLink(brainId: string, l: { thoughtIdA: string; thoughtIdB: string; relation: number }): Promise<string> {
+  async createLink(brainId: string, l: { thoughtIdA: string; thoughtIdB: string; relation: number; typeId?: string }): Promise<string> {
     const r = await this.#send<{ id: string }>('POST', `v2/links/${enc(brainId)}`, l);
     return r.id;
+  }
+
+  async updateLink(brainId: string, linkId: string, ops: PatchOp[]): Promise<void> {
+    await this.#send('PATCH', `v2/links/${enc(brainId)}/${enc(linkId)}`, ops, PATCH_TYPE);
   }
 
   /** Used for exactly one thing: taking pubkb's own Status or Version tag off a thought to change it (CLAUDE.md, rule 10). */
   async deleteLink(brainId: string, linkId: string): Promise<void> {
     await this.#send('DELETE', `v2/links/${enc(brainId)}/${enc(linkId)}`);
+  }
+
+  // ---- Link types ------------------------------------------------------------
+
+  /** Each link type is described as a link: its id is the typeId links take. */
+  getLinkTypes(brainId: string): Promise<Link[]> {
+    return this.#get(`v2/link-types/${enc(brainId)}`);
+  }
+
+  /** The link type with this name (case and surrounding spaces ignored), created if the brain has none. */
+  findOrCreateLinkType(brainId: string, name: string): Promise<{ id: string; name: string; created: boolean }> {
+    return this.#send('POST', `v2/link-types/${enc(brainId)}`, { name });
+  }
+
+  async updateLinkType(brainId: string, linkTypeId: string, ops: PatchOp[]): Promise<void> {
+    await this.#send('PATCH', `v2/link-types/${enc(brainId)}/${enc(linkTypeId)}`, ops, PATCH_TYPE);
   }
 
   // ---- Notes ---------------------------------------------------------------
@@ -196,24 +240,28 @@ export class TheBrainClient {
 
   // ---- Plumbing ------------------------------------------------------------
 
-  #get<T>(path: string): Promise<T> {
+  async #get<T>(path: string): Promise<T> {
     this.usage.reads++;
-    return getJson<T>(this.#fetch, new URL(path, this.baseUrl).href, this.#auth(), READ_TIMEOUT_MS);
+    try {
+      return await getJson<T>(this.#fetch, new URL(path, this.baseUrl).href, this.#auth(), READ_TIMEOUT_MS);
+    } catch (err) {
+      throw linkTypesError(err);
+    }
   }
 
-  async #send<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  async #send<T = unknown>(method: string, path: string, body?: unknown, contentType = 'application/json'): Promise<T> {
     this.usage.writes++;
     const url = new URL(path, this.baseUrl).href;
     const headers: Record<string, string> = { Accept: 'application/json', ...this.#auth() };
     let payload: BodyInit | undefined;
     if (body instanceof FormData) payload = body;
     else if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
+      headers['Content-Type'] = contentType;
       payload = JSON.stringify(body);
     }
     const res = await this.#fetch(url, { method, headers, body: payload, signal: AbortSignal.timeout(WRITE_TIMEOUT_MS) });
     const text = await res.text();
-    if (!res.ok) throw new HttpError(url, res.status, text);
+    if (!res.ok) throw linkTypesError(new HttpError(url, res.status, text));
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
@@ -231,6 +279,15 @@ export function normalizeBaseUrl(url: string): string {
 }
 
 const enc = encodeURIComponent;
+const PATCH_TYPE = 'application/json-patch+json';
+
+/** A 403 that says the plan has no link types, as LinkTypesUnavailable; anything else unchanged. */
+function linkTypesError(err: unknown): unknown {
+  if (err instanceof HttpError && err.status === 403 && /LinkTypesNeedPaidSubscription/.test(err.body ?? '')) {
+    return new LinkTypesUnavailable("this brain's plan has no link types (TheBrain answered LinkTypesNeedPaidSubscription)");
+  }
+  return err;
+}
 
 async function notFoundAsUndefined<T>(p: Promise<T>): Promise<T | undefined> {
   try {
