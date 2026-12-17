@@ -32,8 +32,8 @@ Each phase ends with something that works on its own.
    the same core: one resolver for work references (`src/core/works.ts`),
    Resolved stubs, `upgraded` when a stub's PDF arrives, `Same work` links and
    ORCID verification.
-6. **Fan-out.** `expand_references`, `expand_cited_by` (always with a limit),
-   and `frontier` ranking.
+6. ✅ **Fan-out.** `expand_references`, `expand_cited_by` (always with a limit,
+   and a preview unless told to write), and `frontier` ranking.
 7. **Bootstrap.** Ingest the existing 45 PDFs and the other folders. Retire the
    flat bibliographic Markdown file, and point the Lean project's agent at
    PubKB.
@@ -128,6 +128,24 @@ Each phase ends with something that works on its own.
 - [x] **MCP plumbing:** the SDK's low-level `Server` with plain JSON Schemas,
       since its `McpServer` wants zod schemas and zod would be a second
       dependency. The write tools run one at a time in the server.
+
+- [x] **Fan-out previews by default.** `pubkb_expand_references` and
+      `pubkb_expand_cited_by` write nothing unless called with `write: true`,
+      and even then make at most `limit` new stubs (`only` picks them). Every
+      stub is a paper someone may have to go and find, so the real brain grows
+      only by choice.
+- [x] **The frontier counts works with no thought.** `pubkb_frontier` ranks
+      every work the library's Verified works cite and the library lacks,
+      from the meta files, stub or not. It needs no fan-out and writes nothing.
+- [x] **No published-version search in fan-out.** It would be a title search
+      ($0.001) per preprint. A preprint record is stubbed under its own W-id;
+      ingest still finds the stub by its arXiv and OpenAlex URLs.
+- [x] **Unresolved stubs: not yet.** OpenAlex's `referenced_works` has only the
+      references it matched to records. Unmatched ones would need parsing the
+      PDF's reference list.
+- [x] **`PUBKB_BRAIN_ID`** overrides `pubkb-brain.txt`, as `PUBKB_LIBRARY_DIR`
+      overrides `libraryDir`, so a scratch library and a scratch brain can be
+      tried end to end without touching the real ones.
 
 ## Open decisions
 

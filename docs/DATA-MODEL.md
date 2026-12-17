@@ -506,8 +506,26 @@ the published W-id, with the preprint's as an alias). It has:
 It gets no Person, Organization or Venue links and no local URLs. Adding a work
 the library or the brain already has changes nothing and reports the thought.
 A thought pubkb started but didn't finish (no Status tag yet) is finished on the
-next add. Unresolved stubs, from a raw citation string, come with fan-out
-(PLAN.md, phase 6).
+next add.
+
+**Fan-out.** `pubkb_expand_references` and `pubkb_expand_cited_by` make the same
+stubs, for the works one work cites or the works citing it, and link each to that
+work with `Cites`. They only preview unless told to write: every stub is a paper
+someone may have to go and find. Two things differ from `pubkb_add`:
+
+- No published-version search for each one (a title search, $0.001). A
+  preprint record is stubbed under its own W-id. When its PDF is ingested, the
+  stub is still found by its arXiv and OpenAlex URLs.
+- A stub made this way is linked to the work it was expanded from, even when
+  that work is itself a stub (`pubkb_add` links only to works the library has).
+  Stubs aren't linked to one another.
+
+`pubkb_frontier` doesn't need stubs: it ranks the works the library cites from
+the meta files' `references`.
+
+**Unresolved stubs** (from a raw citation string) aren't made yet. OpenAlex's
+`referenced_works` lists only the references it could match to a record, so
+these would need the references parsed from a PDF's text.
 
 **People.** `pubkb_verify_person` records an ORCID the human (or the agent, with
 the human) has confirmed: an `ORCID` URL attachment, an `orcid` line on top of

@@ -60,9 +60,10 @@ const W500 = work('W500', 'Rare Edges in Imaginary Graphs', {
   ],
   best_oa_location: arxivLoc('2005.00005'),
   referenced_works: ['https://openalex.org/W100'],
+  cited_by_count: 3,
 });
 const W600 = work('W600', 'Absent Friends in Sparse Graphs', { publication_year: 2019 });
-const W700 = work('W700', 'A Later Look at Missing Edges', { publication_year: 2023, cited_by_count: 7 });
+const W700 = work('W700', 'A Later Look at Missing Edges', { publication_year: 2023, cited_by_count: 7, referenced_works: ['https://openalex.org/W600'] });
 /** A preprint merged into its published record; its PDF arrives later, for the upgrade. */
 const W300 = work('W300', 'Counting Nothing Carefully in Synthetic Graphs', {
   doi: 'https://doi.org/10.5555/jsr.2022.7',
@@ -97,6 +98,10 @@ function openalexRoute(url: URL): Response {
       return cost('0.0001', { meta: { count: 1 }, results: filter.slice(13).split('|').flatMap((id) => (WORKS.get(id) ? [WORKS.get(id)] : [])) });
     }
     if (filter === 'cites:W200') return cost('0.0001', { meta: { count: 42 }, results: [W700] });
+    if (filter === 'cites:W100') {
+      const per = Number(url.searchParams.get('per_page') ?? 25);
+      return cost('0.0001', { meta: { count: 9 }, results: [W700, W500, work('W200', 'Edges We Never Drew'), W600].slice(0, per) });
+    }
     if (filter.startsWith('title.search:')) return cost('0.001', { meta: { count: 2 }, results: [W500, W600] });
   }
   return json(400, { error: `fake OpenAlex: no route for ${url.pathname}${url.search}` });
@@ -185,13 +190,14 @@ async function harness() {
 
 // ---- Tests ----------------------------------------------------------------------
 
-test('tools/list: the eleven tools, read-only ones marked, schemas with required arguments', async () => {
+test('tools/list: the fourteen tools, read-only ones marked, schemas with required arguments', async () => {
   const h = await harness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [
-      'pubkb_add', 'pubkb_cited_by', 'pubkb_find', 'pubkb_get', 'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_reprint',
-      'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references', 'pubkb_verify_person',
+      'pubkb_add', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
+      'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_reprint', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
+      'pubkb_verify_person',
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
     assert.equal(byName.get('pubkb_get')!.annotations?.readOnlyHint, true);
@@ -204,6 +210,12 @@ test('tools/list: the eleven tools, read-only ones marked, schemas with required
     assert.match((await h.call('pubkb_cited_by', { work: 'W200', scope: 'openalex', limit: 500 })).error, /limit must be at most 200/);
     assert.match((await h.call('pubkb_get', { work: 'W200', extra: 1 })).error, /unknown argument extra/);
     assert.match((await h.call('pubkb_find', { query: 5 })).error, /query must be a string/);
+    assert.equal(byName.get('pubkb_frontier')!.annotations?.readOnlyHint, true);
+    assert.equal(byName.get('pubkb_expand_references')!.annotations?.readOnlyHint, false);
+    assert.deepEqual(byName.get('pubkb_expand_cited_by')!.inputSchema.required, ['work', 'limit']);
+    assert.match((await h.call('pubkb_expand_references', { work: 'W200', write: 'yes' })).error, /write must be true or false/);
+    assert.match((await h.call('pubkb_expand_references', { work: 'W200', only: 'W500' })).error, /only must be a list of strings/);
+    assert.match((await h.call('pubkb_expand_cited_by', { work: 'W200' })).error, /limit is required/);
   } finally {
     await h.cleanup();
   }
@@ -411,6 +423,150 @@ test('pubkb_references and pubkb_cited_by: statuses from the library and the bra
   }
 });
 
+// ---- Fan-out (phase 6) -------------------------------------------------------------
+
+/** What the fake brain holds, to check that a preview writes nothing. */
+const brainState = (h: Awaited<ReturnType<typeof harness>>) => ({
+  thoughts: h.brain.thoughts.size,
+  links: h.brain.links.length,
+  attachments: h.brain.attachments.length,
+  writes: h.brain.client.usage.writes,
+});
+type Row = { openalex: string; outcome: string; link?: string; thoughtId?: string; status?: string; key?: string; reason?: string };
+const outcomes = (r: { works: Row[] }) => r.works.map((x) => `${x.openalex} ${x.outcome}${x.link ? ` ${x.link}` : ''}`);
+
+test('pubkb_frontier: works the library cites and lacks, ranked; stubs or not; writes nothing', async () => {
+  const h = await harness();
+  try {
+    // A third library work citing W500 and W600 again, and a W-id OpenAlex doesn't know.
+    await writeMeta(h.lib, { ...journal(), key: 'W900', ids: { openalex: 'W900' }, title: 'A Third Synthetic Paper', references: ['W500', 'W600', 'W999', 'W100'] });
+    const stub = await h.call('pubkb_add', { identifier: 'W600' });
+    const before = brainState(h);
+
+    const r = await h.call('pubkb_frontier', {});
+    assert.equal(r.candidates, 3, 'W100 is in the library, so it never counts');
+    // W500 and W600 tie on score (2): W500 has more citations in OpenAlex, though it's newer.
+    assert.deepEqual(
+      r.frontier.map((f: { openalex: string; score: number; status: string }) => `${f.openalex} ${f.score} ${f.status}`),
+      ['W500 2 absent', 'W600 2 resolved', 'W999 1 absent'],
+    );
+    assert.deepEqual(r.frontier[0].citedBy, ['W200', 'W900']);
+    assert.equal(r.frontier[0].title, 'Rare Edges in Imaginary Graphs');
+    assert.equal(r.frontier[0].openAccess[0].url, 'https://arxiv.org/abs/2005.00005');
+    assert.equal(r.frontier[1].thoughtId, stub.thoughtId);
+    assert.match(r.frontier[2].note, /no record/);
+    assert.equal(r.usage.openalex.spentUsd, 0.0001, 'one batch for the records the cache lacks');
+    assert.deepEqual(brainState(h), before, 'the frontier writes nothing');
+
+    // n: the top one, ties broken the same way.
+    assert.deepEqual((await h.call('pubkb_frontier', { n: 1 })).frontier.map((f: { openalex: string }) => f.openalex), ['W500']);
+    // near: only what that work cites, ranked by the whole library's count.
+    const near = await h.call('pubkb_frontier', { near: '10.5555/jsr.2021.42' });
+    assert.equal(near.near.key, 'W200');
+    assert.deepEqual(near.frontier.map((f: { openalex: string }) => f.openalex), ['W500', 'W600']);
+    assert.deepEqual(brainState(h), before);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_expand_references: a preview by default; with write, only the stubs asked for, linked Cites; again, nothing changes', async () => {
+  const h = await harness();
+  try {
+    const before = brainState(h);
+    const preview = await h.call('pubkb_expand_references', { work: 'W200' });
+    assert.equal(preview.write, false);
+    // Most cited first; W100 is in the library, and the rest would be new stubs.
+    assert.deepEqual(outcomes(preview), ['W500 would-create', 'W100 in-library', 'W600 would-create']);
+    assert.deepEqual(preview.tally, { 'would-create': 2, 'in-library': 1 });
+    assert.match(preview.note, /Preview: nothing was written\. 2 new stubs would be made/);
+    assert.equal(preview.works[0].openAccess[0].url, 'https://arxiv.org/abs/2005.00005');
+    assert.equal(preview.usage.thebrain.writes, 0);
+    assert.deepEqual(brainState(h), before, 'a preview writes nothing');
+
+    // limit caps the new stubs.
+    const capped = await h.call('pubkb_expand_references', { work: 'W200', limit: 1 });
+    assert.deepEqual(outcomes(capped), ['W500 would-create', 'W100 in-library', 'W600 over-limit']);
+    assert.match(capped.note, /1 more could be stubbed/);
+    assert.match((await h.call('pubkb_expand_references', { work: 'W200', only: ['W123'] })).error, /doesn't cite W123/);
+    assert.deepEqual(brainState(h), before);
+
+    // write, with only: exactly that stub, as a parent of W200.
+    const w200 = await h.thoughtOf('W200');
+    const made = await h.call('pubkb_expand_references', { work: 'W200', only: ['https://openalex.org/W600'], write: true });
+    assert.deepEqual(outcomes(made), ['W600 created exists'], 'addStub already linked it to W200, which cites it');
+    const w600 = made.works[0].thoughtId;
+    assert.deepEqual(h.brain.tagsOf(w600), ['2019', 'Resolved']);
+    assert.ok(h.brain.parentsOf(w200).some((t) => t.id === w600));
+    assert.equal(h.brain.linkTypeOf(w600, w200), 'Cites');
+    assert.equal(h.brain.byName('Rare Edges in Imaginary Graphs').length, 0, 'W500 was not asked for');
+
+    // Again: nothing changes.
+    const again = await h.call('pubkb_expand_references', { work: 'W200', only: ['W600'], write: true });
+    assert.deepEqual([outcomes(again), again.usage.thebrain.writes], [['W600 exists exists'], 0]);
+
+    // A library work's untyped link gets its type; nothing else changes.
+    delete h.brain.linkBetween(await h.thoughtOf('W100'), w200)!.typeId;
+    const typed = await h.call('pubkb_expand_references', { work: 'W200', only: ['W100'], write: true });
+    assert.deepEqual([outcomes(typed), typed.usage.thebrain.writes, h.brain.linkTypeOf(await h.thoughtOf('W100'), w200)], [['W100 in-library typed'], 1, 'Cites']);
+
+    // Two thoughts have one link: the reverse direction is left alone.
+    const reverse = await h.writer().linkCites(w200, await h.thoughtOf('W100'));
+    assert.equal(reverse.result, 'refused');
+    assert.match(reverse.reason!, /other way round/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_expand_references on a stub: its references become its parents; a Same work pair is left alone', async () => {
+  const h = await harness();
+  try {
+    const w700 = (await h.call('pubkb_add', { identifier: 'W700' })).thoughtId;
+    assert.match((await h.call('pubkb_expand_references', { work: 'W700', write: true, only: ['W600'] })).works[0].outcome, /created/);
+    const w600 = h.brain.byName('Absent Friends in Sparse Graphs')[0]!.id;
+    assert.ok(h.brain.parentsOf(w700).some((t) => t.id === w600), 'a stub gets no Cites links from addStub: linkCites makes this one');
+    assert.equal(h.brain.linkTypeOf(w600, w700), 'Cites');
+  } finally {
+    await h.cleanup();
+  }
+  const g = await harness();
+  try {
+    const a = await g.call('pubkb_add', { identifier: 'W700' });
+    const b = await g.call('pubkb_add', { identifier: 'W600' });
+    await g.call('pubkb_link_same_work', { a: a.thoughtId, b: b.thoughtId });
+    const r = await g.call('pubkb_expand_references', { work: 'W700', write: true });
+    assert.deepEqual(outcomes(r), ['W600 exists refused']);
+    assert.match(r.works[0].reason, /jump/);
+    assert.equal(g.brain.linkBetween(a.thoughtId, b.thoughtId)?.relation, 3, 'the jump stays');
+  } finally {
+    await g.cleanup();
+  }
+});
+
+test('pubkb_expand_cited_by: the most cited citing works, previewed; with write, stubs as children', async () => {
+  const h = await harness();
+  try {
+    const before = brainState(h);
+    const preview = await h.call('pubkb_expand_cited_by', { work: 'W100', limit: 3 });
+    assert.deepEqual([preview.count, preview.returned], [9, 3]);
+    assert.deepEqual(outcomes(preview), ['W700 would-create', 'W500 would-create', 'W200 in-library']);
+    assert.equal(preview.usage.openalex.spentUsd, 0.0001);
+    assert.deepEqual(brainState(h), before);
+    assert.match((await h.call('pubkb_expand_cited_by', { work: 'W100', limit: 3, only: ['W600'] })).error, /isn't among the 3 most cited works citing W100.*Raise limit/);
+
+    const w100 = await h.thoughtOf('W100');
+    const made = await h.call('pubkb_expand_cited_by', { work: 'W100', limit: 3, only: ['W700'], write: true });
+    assert.deepEqual(outcomes(made), ['W700 created linked']);
+    assert.ok(h.brain.parentsOf(made.works[0].thoughtId).some((t) => t.id === w100), 'the citing work is a child of the cited one');
+    assert.equal(h.brain.linkTypeOf(w100, made.works[0].thoughtId), 'Cites');
+    assert.equal(made.usage.openalex.apiCalls, 0, 'the citing works were cached by the preview');
+    assert.equal(h.brain.byName('Rare Edges in Imaginary Graphs').length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('pubkb_link_same_work: a jump between two Publications, once; never over another link', async () => {
   const h = await harness();
   try {
@@ -545,7 +701,7 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
     for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
     const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
-    assert.equal(list.result.tools.length, 11);
+    assert.equal(list.result.tools.length, 14);
     const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
     assert.deepEqual(found.matches, []);
     assert.match(stderr, /pubkb mcp: serving the library/);

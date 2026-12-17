@@ -114,6 +114,14 @@ export interface StubResult {
   warnings: string[];
 }
 
+export interface LinkCitesResult {
+  result: 'linked' | 'exists' | 'refused';
+  /** Set when an untyped link already there got the type Cites. */
+  typed?: boolean;
+  reason?: string;
+  warnings?: string[];
+}
+
 export interface VerifyPersonResult {
   result: 'verified' | 'exists' | 'refused';
   thoughtId: string;
@@ -579,6 +587,41 @@ export class BrainWriter {
       };
     }
     await this.#link(a, b, 'Same work', Relation.Jump);
+    return { result: 'linked', ...extra };
+  }
+
+  /**
+   * A `Cites` link: `cited` the parent, `citing` its child. Idempotent: a link already there in that
+   * direction is kept (and typed `Cites` when it has no type). Two thoughts can have only one link,
+   * so a pair linked another way (a Same work jump, or the reverse direction) is left alone and reported.
+   */
+  async linkCites(cited: string, citing: string): Promise<LinkCitesResult> {
+    if (cited === citing) return { result: 'refused', reason: "a work can't cite itself" };
+    await this.#loadTypes();
+    await this.#loadLinkTypes();
+    const warnings: string[] = [];
+    this.#warnNoLinkTypes(warnings);
+    const extra = warnings.length ? { warnings } : {};
+    const g = await this.#c.getGraph(this.#b, citing);
+    const existing =
+      (g.links ?? []).find((l) => (l.thoughtIdA === cited && l.thoughtIdB === citing) || (l.thoughtIdA === citing && l.thoughtIdB === cited)) ??
+      (await this.#c.getLink(this.#b, cited, citing));
+    if (existing) {
+      const citedIsParent =
+        (existing.relation === Relation.Child && existing.thoughtIdA === cited) || (existing.relation === Relation.Parent && existing.thoughtIdA === citing);
+      if (!citedIsParent || (existing.meaning ?? 1) !== 1) {
+        return {
+          result: 'refused',
+          reason:
+            existing.relation === Relation.Jump
+              ? 'the two thoughts are already linked by a jump (Same work, say), and TheBrain allows one link between two thoughts. pubkb leaves it.'
+              : 'the two thoughts are already linked the other way round (each cites the other, say). pubkb leaves that link as it is.',
+        };
+      }
+      const typed = await this.#typeLink(existing, 'Cites');
+      return { result: 'exists', ...(typed ? { typed: true } : {}), ...extra };
+    }
+    await this.#link(cited, citing, 'Cites');
     return { result: 'linked', ...extra };
   }
 

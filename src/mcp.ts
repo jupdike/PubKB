@@ -15,10 +15,23 @@ import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
 import { MAX_PER_PAGE, OpenAlexKeyMissingError, openAlexClient } from './core/openalex.ts';
 import { TheBrainClient } from './core/thebrain.ts';
 import { WorkRefError } from './core/works.ts';
-import { brainMessage, PubkbTools, READ_TEXT_DEFAULT, READ_TEXT_MAX, type ToolContext, ToolError } from './tools.ts';
+import {
+  brainMessage,
+  EXPAND_DEFAULT,
+  EXPAND_MAX,
+  FRONTIER_DEFAULT,
+  FRONTIER_MAX,
+  PubkbTools,
+  READ_TEXT_DEFAULT,
+  READ_TEXT_MAX,
+  type ToolContext,
+  ToolError,
+} from './tools.ts';
 
 const WORK = { type: 'string', description: 'A work reference: work key (W… or PKB-…), OpenAlex W-id, DOI, arXiv:<id>, or a TheBrain thought ID.' };
 const STATUS = { type: 'string', enum: ['verified', 'resolved', 'unresolved'] };
+const ONLY = { type: 'array', items: { type: 'string' }, description: 'OpenAlex W-ids: expand only these (from a preview).' };
+const WRITE = { type: 'boolean', description: 'Make the stubs and links. Without it (the default), a preview: nothing is written.' };
 
 type Schema = { type: 'object'; properties: Record<string, Record<string, unknown>>; required?: string[] };
 interface ToolDef {
@@ -102,6 +115,17 @@ export const TOOLS: ToolDef[] = [
     run: (t, a) => t.citedBy(a as Parameters<PubkbTools['citedBy']>[0]),
   },
   {
+    name: 'pubkb_frontier',
+    description:
+      'What to read next: works cited by the library\'s Verified works that the library doesn\'t have, ranked by how many of them cite each ' +
+      '(ties: OpenAlex citation count, then the older work). Counts every such work, stub or not, and writes nothing. Each has its status ' +
+      '(resolved or unresolved stub, or absent) and open-access locations. `near` keeps only the works that one cites. ' +
+      'Records come from the OpenAlex cache, or one filter call per 100 ($0.0001).',
+    inputSchema: { type: 'object', properties: { n: { type: 'integer', minimum: 1, maximum: FRONTIER_MAX, description: `How many (default ${FRONTIER_DEFAULT}).` }, near: WORK } },
+    readOnly: true,
+    run: (t, a) => t.frontier(a as { n?: number; near?: string }),
+  },
+  {
     name: 'pubkb_ingest',
     description:
       'Identify and file a PDF (or every PDF in a folder; default: the inbox), then write it to the brain. One result per file: added, replaced, ' +
@@ -134,6 +158,34 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { type: 'object', properties: { identifier: { type: 'string', description: 'DOI, arXiv ID, W-id, or a title.' } }, required: ['identifier'] },
     readOnly: false,
     run: (t, a) => t.add(a as { identifier: string }),
+  },
+  {
+    name: 'pubkb_expand_references',
+    description:
+      'The works this one cites, as Resolved stubs linked as its parents (Cites). A PREVIEW unless write is true: it lists each reference ' +
+      '(in-library, exists, would-create, over-limit, missing) and writes nothing. Every stub is a paper the human may have to go and find, ' +
+      `so preview first and pass only: [W-ids] to make just the ones wanted. limit caps new stubs (default ${EXPAND_DEFAULT}). Records: the OpenAlex cache, or $0.0001 per 100.`,
+    inputSchema: {
+      type: 'object',
+      properties: { work: WORK, limit: { type: 'integer', minimum: 1, maximum: EXPAND_MAX }, only: ONLY, write: WRITE },
+      required: ['work'],
+    },
+    readOnly: false,
+    run: (t, a) => t.expandReferences(a as Parameters<PubkbTools['expandReferences']>[0]),
+  },
+  {
+    name: 'pubkb_expand_cited_by',
+    description:
+      'The most cited works citing this one (one OpenAlex filter call, $0.0001, cached), as Resolved stubs linked as its children (Cites). ' +
+      'A PREVIEW unless write is true. limit (required) is how many citing works to fetch and at most how many stubs to make; ' +
+      'only: [W-ids] makes just those. count is OpenAlex\'s total.',
+    inputSchema: {
+      type: 'object',
+      properties: { work: WORK, limit: { type: 'integer', minimum: 1, maximum: EXPAND_MAX }, only: ONLY, write: WRITE },
+      required: ['work', 'limit'],
+    },
+    readOnly: false,
+    run: (t, a) => t.expandCitedBy(a as Parameters<PubkbTools['expandCitedBy']>[0]),
   },
   {
     name: 'pubkb_link_same_work',
@@ -174,6 +226,8 @@ export function checkArgs(schema: Schema, args: Record<string, unknown>): string
     if (value === undefined || value === null) continue;
     if (p.type === 'string' && typeof value !== 'string') problems.push(`${name} must be a string`);
     if (p.type === 'integer' && !Number.isInteger(value)) problems.push(`${name} must be an integer`);
+    if (p.type === 'boolean' && typeof value !== 'boolean') problems.push(`${name} must be true or false`);
+    if (p.type === 'array' && (!Array.isArray(value) || value.some((x) => typeof x !== 'string'))) problems.push(`${name} must be a list of strings`);
     if (Array.isArray(p.enum) && !p.enum.includes(value)) problems.push(`${name} must be one of ${p.enum.join(', ')}`);
     if (typeof value === 'number' && typeof p.minimum === 'number' && value < p.minimum) problems.push(`${name} must be at least ${p.minimum}`);
     if (typeof value === 'number' && typeof p.maximum === 'number' && value > p.maximum) problems.push(`${name} must be at most ${p.maximum}`);
@@ -184,7 +238,7 @@ export function checkArgs(schema: Schema, args: Record<string, unknown>): string
 export function createServer(ctx: ToolContext, log: (line: string) => void = () => {}): Server {
   const tools = new PubkbTools(ctx);
   const server = new Server(
-    { name: 'pubkb', version: '0.5.0' },
+    { name: 'pubkb', version: '0.6.0' },
     {
       capabilities: { tools: {} },
       instructions:

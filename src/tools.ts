@@ -14,11 +14,13 @@ import { BrainWriter, statusOf } from './core/brain.ts';
 import type { Config } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle } from './core/ids.ts';
-import { ingest, titleOf, workArxivId } from './core/ingest.ts';
+import { ingest, titleOf } from './core/ingest.ts';
+import { byCitations, frontierCandidates, frontierPool, rankFrontier, stubOf } from './core/fanout.ts';
 import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
 import { libraryPaths } from './core/library.ts';
 import type { WorkMeta } from './core/meta.ts';
-import { type OpenAccessLocation, type OpenAlexClient, openAccessLocations, shortId, type Work } from './core/openalex.ts';
+import type { OpenAccessLocation, OpenAlexClient } from './core/openalex.ts';
+import { isPreprintOnly, shortId, type Work } from './core/openalex.ts';
 import type { TheBrainClient } from './core/thebrain.ts';
 import { localWorkUrls, publicWorkUrls } from './core/urls.ts';
 import {
@@ -48,6 +50,11 @@ export interface ToolContext {
 
 export const READ_TEXT_DEFAULT = 20_000;
 export const READ_TEXT_MAX = 100_000;
+export const FRONTIER_DEFAULT = 20;
+export const FRONTIER_MAX = 100;
+/** New stubs one expansion makes by default, and at most. */
+export const EXPAND_DEFAULT = 10;
+export const EXPAND_MAX = 50;
 const SEARCH_NOTE =
   "TheBrain's search lags its writes by up to 15 s, so a stub made just now may be missing here. Its DOI, arXiv ID or W-id finds it at once.";
 
@@ -226,10 +233,7 @@ export class PubkbTools {
   async references(a: { work: string; status?: RefStatus }) {
     return this.#metered(async () => {
       const w = await this.#resolve(a.work);
-      let refs: string[];
-      if (w.meta) refs = w.meta.references ?? [];
-      else if (w.ids.openalex) refs = ((await this.#ctx.openalex.getWorkById(w.ids.openalex))?.referenced_works ?? []).map(shortId);
-      else throw new ToolError(`${a.work} has no OpenAlex ID, so pubkb doesn't know its references.`);
+      const refs = await this.#referencesOf(w, a.work);
       const { items, brainError } = await this.#statuses(refs);
       // Titles for works the library doesn't have: the cache, then one filter per 100 ($0.0001).
       const untitled = items.filter((i) => !i.title).map((i) => i.openalex);
@@ -271,7 +275,85 @@ export class PubkbTools {
     });
   }
 
+  /**
+   * What to read next: works the library's Verified works cite but the library doesn't have, ranked
+   * by how many of them cite each. Read-only, and it needs no stubs: a work counts whether or not the
+   * brain has a thought for it.
+   */
+  async frontier(a: { n?: number; near?: string }) {
+    return this.#metered(async () => {
+      const n = a.n ?? FRONTIER_DEFAULT;
+      const metas = await readAllMeta(this.#ctx.config.libraryDir);
+      let near: ResolvedWork | undefined;
+      let nearRefs: string[] | undefined;
+      if (a.near) {
+        near = await this.#resolve(a.near);
+        nearRefs = await this.#referencesOf(near, a.near);
+      }
+      const cands = frontierCandidates(metas, nearRefs);
+      // Ties at the cut are broken by OpenAlex's citation counts: records for every candidate that
+      // could make the top n (the cache first, then $0.0001 per 100).
+      const pool = frontierPool(cands, n);
+      const { works } = pool.length ? await this.#ctx.openalex.getWorks(pool.map((c) => c.openalex)) : { works: new Map<string, Work>() };
+      const top = rankFrontier(pool, works).slice(0, n);
+      const { items, brainError } = await this.#statuses(top.map((c) => c.openalex));
+      const frontier = top.map((c, i) => {
+        const w = works.get(c.openalex);
+        const { status, thoughtId } = items[i]!;
+        return {
+          ...(w ? describeWork(w) : { openalex: c.openalex }),
+          score: c.score,
+          citedBy: c.citedBy,
+          ...(w?.cited_by_count !== undefined ? { citedByCount: w.cited_by_count } : {}),
+          ...(status ? { status } : {}),
+          ...(thoughtId ? { thoughtId } : {}),
+          openAccess: w ? stubOf(w).openAccess : [],
+          ...(w ? {} : { note: 'OpenAlex has no record of this W-id (merged or withdrawn).' }),
+        };
+      });
+      return {
+        ...(near ? { near: summary(near) } : {}),
+        candidates: cands.length,
+        frontier,
+        note: "Ranked by how many Verified works cite each one. pubkb doesn't download PDFs: fetch one yourself, put it in the inbox, and run pubkb_ingest.",
+        ...(brainError ? { brainError } : {}),
+      };
+    });
+  }
+
   // ---- Write (one at a time) ----------------------------------------------------
+
+  /**
+   * Stubs for the works this one cites, linked as its parents (Cites). A preview unless `write` is
+   * true: every stub is a paper the human may have to go and find, so nothing is written by default.
+   */
+  async expandReferences(a: { work: string; limit?: number; only?: string[]; write?: boolean }) {
+    const run = () =>
+      this.#metered(async () => {
+        const w = await this.#resolve(a.work);
+        const refs = await this.#referencesOf(w, a.work);
+        const { works } = refs.length ? await this.#ctx.openalex.getWorks(refs) : { works: new Map<string, Work>() };
+        return this.#expand(w, 'references', byCitations(refs, works), works, { ...a, limit: a.limit ?? EXPAND_DEFAULT }, { count: refs.length });
+      });
+    return a.write ? this.#serial(run) : run();
+  }
+
+  /**
+   * Stubs for the most cited works citing this one (one OpenAlex filter call), linked as its
+   * children (Cites). A preview unless `write` is true.
+   */
+  async expandCitedBy(a: { work: string; limit: number; only?: string[]; write?: boolean }) {
+    const run = () =>
+      this.#metered(async () => {
+        const w = await this.#resolve(a.work);
+        const id = w.ids.openalex ?? (w.key?.startsWith('W') ? w.key : undefined);
+        if (!id) throw new ToolError(`${a.work} has no OpenAlex ID, so OpenAlex can't say what cites it.`);
+        const { count, works: list } = await this.#ctx.openalex.getCitingWorks(id, { limit: a.limit });
+        const works = new Map(list.map((x) => [shortId(x.id), x]));
+        return this.#expand(w, 'citedBy', list.map((x) => shortId(x.id)), works, a, { count, returned: list.length });
+      });
+    return a.write ? this.#serial(run) : run();
+  }
 
   async ingest(a: { path?: string; id?: string; reprintOf?: string }) {
     return this.#serial(() =>
@@ -360,17 +442,9 @@ export class PubkbTools {
           if (known) return { result: 'exists', ...summary(known) };
         }
 
-        const doi = keyWork.doi ? normalizeDoi(keyWork.doi) : undefined;
-        const arxiv = workArxivId(keyWork) ?? (preprint ? workArxivId(preprint) : undefined);
-        const years = [keyWork.publication_year, preprint?.publication_year].filter((y): y is number => typeof y === 'number');
-        const title = titleOf(keyWork);
-        const year = years.length ? Math.min(...years) : undefined;
-        const ids = { openalex: key, ...(doi ? { doi } : {}), ...(arxiv ? { arxiv } : {}) };
-        const stub = await writer.addStub({ title, ids, aliases, ...(year ? { year } : {}), references: (keyWork.referenced_works ?? []).map(shortId) });
-
-        const openAccess: OpenAccessLocation[] = openAccessLocations(keyWork, preprint);
-        const abs = publicWorkUrls({ arxiv }).arxiv;
-        if (abs && !openAccess.some((l) => l.url.replace(/v\d+$/, '') === abs)) openAccess.push({ url: abs, source: 'arXiv' });
+        const { spec, openAccess } = stubOf(keyWork, { preprint, key, aliases });
+        const { title, ids, year } = spec;
+        const stub = await writer.addStub(spec);
         return {
           result: stub.created ? 'created' : 'exists',
           thoughtId: stub.thoughtId,
@@ -461,6 +535,132 @@ export class PubkbTools {
   }
 
   // ---- Helpers -------------------------------------------------------------------
+
+  /** The W-ids a work cites: its meta file's, or a stub's OpenAlex record's (a free lookup). */
+  async #referencesOf(w: ResolvedWork, ref: string): Promise<string[]> {
+    let refs: string[];
+    if (w.meta) refs = w.meta.references ?? [];
+    else if (w.ids.openalex) refs = ((await this.#ctx.openalex.getWorkById(w.ids.openalex))?.referenced_works ?? []).map(shortId);
+    else throw new ToolError(`${ref} has no OpenAlex ID, so pubkb doesn't know its references.`);
+    const self = new Set([w.key, ...w.aliases, w.ids.openalex]);
+    return [...new Set(refs)].filter((r) => !self.has(r));
+  }
+
+  /**
+   * One expansion: for each W-id (in order), the work in the library, a thought the brain has, or a
+   * new Resolved stub (at most `limit` of them), and with `write` a Cites link to the work expanded.
+   * References are parents of the work, citing works its children. Only links between the work and
+   * these: never between the stubs themselves.
+   */
+  async #expand(
+    w: ResolvedWork,
+    direction: 'references' | 'citedBy',
+    ordered: string[],
+    works: Map<string, Work>,
+    o: { work: string; limit: number; only?: string[]; write?: boolean },
+    extra: object,
+  ) {
+    let ids = ordered;
+    if (o.only) {
+      const wanted = new Set<string>();
+      for (const x of o.only) {
+        const id = normalizeOpenAlexId(x, 'W');
+        if (!id) throw new ToolError(`only takes OpenAlex W-ids: ${x} isn't one.`);
+        wanted.add(id);
+      }
+      const unknown = [...wanted].filter((x) => !ordered.includes(x));
+      if (unknown.length) {
+        throw new ToolError(
+          direction === 'references'
+            ? `${o.work} doesn't cite ${unknown.join(', ')} (by its ${w.meta ? 'meta file' : 'OpenAlex record'}).`
+            : `${unknown.join(', ')} ${unknown.length > 1 ? "aren't" : "isn't"} among the ${ordered.length} most cited works citing ${o.work} in OpenAlex. Raise limit to look further.`,
+        );
+      }
+      ids = ordered.filter((x) => wanted.has(x));
+    }
+    const write = Boolean(o.write);
+    let writer: BrainWriter | undefined;
+    if (write) {
+      const wr = this.#writerOrReason();
+      if (typeof wr === 'string') throw new ToolError(`Expanding writes to the brain, which isn't available: ${wr}.`);
+      if (!w.thoughtId) throw new ToolError(`${o.work} has no thought in the brain yet. Run pubkb sync ${w.key ?? ''}`.trim());
+      writer = wr;
+    }
+    const { items, brainError } = await this.#statuses(ids);
+    if (write && brainError) throw new ToolError(`Nothing was written: ${brainError}`);
+
+    const rows: ExpandRow[] = [];
+    const warnings = new Set<string>();
+    let fresh = 0;
+    for (const [i, id] of ids.entries()) {
+      const item = items[i]!;
+      const work = works.get(id);
+      const row: ExpandRow = { ...(work ? describeWork(work) : { openalex: id }), ...(work?.cited_by_count !== undefined ? { citedByCount: work.cited_by_count } : {}), outcome: 'missing' };
+      let thoughtId: string | undefined;
+      if (item.key) {
+        Object.assign(row, { outcome: 'in-library', key: item.key, status: item.status });
+        thoughtId = item.thoughtId;
+        if (!thoughtId && write) row.reason = `no thought yet: run pubkb sync ${item.key}`;
+      } else if (item.thoughtId) {
+        Object.assign(row, { outcome: 'exists', status: item.status });
+        thoughtId = item.thoughtId;
+      } else if (item.warning) {
+        Object.assign(row, { outcome: 'ambiguous', reason: `${item.warning}. Merge them in TheBrain.` });
+      } else if (!work) {
+        row.reason = 'OpenAlex has no record of this W-id (merged or withdrawn).';
+      } else if (fresh >= o.limit) {
+        row.outcome = 'over-limit';
+      } else {
+        fresh++;
+        const { spec, openAccess } = stubOf(work);
+        row.openAccess = openAccess;
+        // No published-version search per stub ($0.001 each): a preprint record keeps its own W-id.
+        if (isPreprintOnly(work)) row.preprint = true;
+        row.outcome = 'would-create';
+        if (writer) {
+          const stub = await writer.addStub(spec);
+          thoughtId = stub.thoughtId;
+          Object.assign(row, { outcome: stub.created ? 'created' : 'exists', ...(stub.status ? { status: stub.status.toLowerCase() } : {}) });
+          for (const x of stub.warnings) warnings.add(x);
+        }
+      }
+      if (thoughtId) row.thoughtId = thoughtId;
+      if (writer && thoughtId) {
+        const [cited, citing] = direction === 'references' ? [thoughtId, w.thoughtId!] : [w.thoughtId!, thoughtId];
+        const l = await writer.linkCites(cited, citing);
+        row.link = l.typed ? 'typed' : l.result;
+        if (l.reason) row.reason = l.reason;
+        for (const x of l.warnings ?? []) warnings.add(x);
+      }
+      rows.push(row);
+    }
+
+    const tally: Record<string, number> = {};
+    for (const r of rows) tally[r.outcome] = (tally[r.outcome] ?? 0) + 1;
+    const notes: string[] = [];
+    if (!write) {
+      notes.push(
+        tally['would-create']
+          ? `Preview: nothing was written. ${tally['would-create']} new stub${tally['would-create'] > 1 ? 's' : ''} would be made. To make them, call again with write: true; pass only: [W-ids] to make just the ones you pick.`
+          : 'Preview: nothing was written, and no new stub would be made.',
+      );
+    }
+    if (tally['over-limit']) notes.push(`${tally['over-limit']} more could be stubbed: raise limit (at most ${EXPAND_MAX}), or name them in only.`);
+    if (rows.some((r) => r.preprint)) notes.push("A preprint record is stubbed under its own W-id (no published-version search). Its PDF, when ingested, still finds the stub by its arXiv and OpenAlex URLs.");
+    return {
+      ...head(w),
+      title: w.title,
+      direction,
+      write,
+      ...extra,
+      limit: o.limit,
+      tally,
+      works: rows,
+      note: notes.join(' '),
+      ...(warnings.size ? { warnings: [...warnings] } : {}),
+      ...(brainError ? { brainError } : {}),
+    };
+  }
 
   #brain(): BrainAccess | undefined {
     const c = this.#ctx.thebrain;
@@ -579,6 +779,25 @@ interface Match {
   ids: ResolvedWork['ids'];
   in: 'library' | 'brain';
   matchedBy: string;
+}
+
+/** One work of an expansion, and what happened to it (or, in a preview, would). */
+interface ExpandRow {
+  openalex: string;
+  title?: string;
+  year?: number;
+  doi?: string;
+  citedByCount?: number;
+  outcome: 'in-library' | 'exists' | 'would-create' | 'created' | 'over-limit' | 'ambiguous' | 'missing';
+  key?: string;
+  thoughtId?: string;
+  status?: RefStatus;
+  /** A preprint record, stubbed under its own W-id. */
+  preprint?: boolean;
+  openAccess?: OpenAccessLocation[];
+  /** With write: the Cites link between this work and the one expanded. */
+  link?: 'linked' | 'exists' | 'typed' | 'refused';
+  reason?: string;
 }
 
 interface RefItem {
