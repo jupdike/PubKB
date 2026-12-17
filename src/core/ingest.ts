@@ -36,6 +36,7 @@ import {
 } from './identify.ts';
 import { normalizeArxiv, normalizeDoi, normalizeOrcid, normalizeTitle, parseHal, parseWorkRef } from './ids.ts';
 import { libraryPaths } from './library.ts';
+import { AUTHORS_FROM, type MetaAuthor, resolveAuthors } from './authors.ts';
 import { AliasIndex, listMetaKeys, mintPkbKey, type PdfVersion, readMeta, type WorkMeta, writeMeta } from './meta.ts';
 import { isPreprintOnly, type OpenAlexClient, sharesAuthor, shortId, type Work } from './openalex.ts';
 import type { SyncResult } from './brain.ts';
@@ -80,6 +81,8 @@ export interface NewWork {
   hal?: string;
   /** Which version the PDF is: techreport, preprint or published. */
   version?: PdfVersion;
+  /** Its authors, in order, each by OpenAlex author ID (A…) or ORCID: looked up in OpenAlex, never by name. */
+  authors?: string[];
 }
 
 /** The versions --new accepts: a reprint names an original, which a PKB- work doesn't have. */
@@ -131,6 +134,7 @@ export type IngestResult =
 
 /** Ingests one PDF, or every PDF in a folder (default: the inbox, not its review/ folder). */
 export async function ingest(target: string | undefined, ctx: IngestContext, opts: IngestOptions = {}): Promise<IngestResult[]> {
+  let newAuthors: MetaAuthor[] | undefined;
   const where = path.resolve(target ?? libraryPaths(ctx.libraryDir).ingest);
   const info = await stat(where).catch(() => null);
   if (!info) throw new Error(`No such file or folder: ${where}`);
@@ -146,12 +150,14 @@ export async function ingest(target: string | undefined, ctx: IngestContext, opt
     if (info.isDirectory() || files.length !== 1) throw new Error('--new files one PDF as a new work, so give it one PDF, not a folder.');
     if (opts.id || opts.reprintOf) throw new Error('--new is for a work OpenAlex doesn\'t have, so it takes neither --id nor --reprint-of.');
     checkNewWork(opts.newWork, (ctx.now ?? (() => new Date()))());
+    // The authors are looked up before anything is touched, so a wrong ID changes nothing.
+    if (opts.newWork.authors?.length) newAuthors = await resolveAuthors(ctx.openalex, opts.newWork.authors);
   }
   const results: IngestResult[] = [];
   for (const file of files) {
     let r: IngestResult;
     try {
-      r = await ingestFile(file, ctx, opts);
+      r = await ingestFile(file, ctx, opts, newAuthors);
     } catch (err) {
       r = { result: 'error', file, message: (err as Error).message };
     }
@@ -174,7 +180,11 @@ export async function ingest(target: string | undefined, ctx: IngestContext, opt
 type Identified = { work: Work; by: string; notes: string[]; extraAliases: string[]; arxivEntry?: ArxivEntry; matched?: IdCandidate };
 type Unidentified = { reason: string; candidates: Candidate[] };
 
-export async function ingestFile(file: string, ctx: IngestContext, opts: IngestOptions = {}): Promise<IngestResult> {
+/**
+ * Ingests one PDF. `newAuthors`: the authors of a new work, already looked up (ingest() does so before
+ * touching anything); without them, ingestFile looks up `opts.newWork.authors` itself.
+ */
+export async function ingestFile(file: string, ctx: IngestContext, opts: IngestOptions = {}, newAuthors?: MetaAuthor[]): Promise<IngestResult> {
   const paths = libraryPaths(ctx.libraryDir);
   const now = ctx.now ?? (() => new Date());
   const warnings: string[] = [];
@@ -206,7 +216,8 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
 
   // 2a. The human's word: a new PKB- work, not looked up anywhere.
   if (opts.newWork) {
-    return fileNewWork(file, ctx, opts.newWork, { sha256, meta, fullText, usable, layoutPages, readingPages, page1, poppler, warnings });
+    const authors = newAuthors ?? (opts.newWork.authors?.length ? await resolveAuthors(ctx.openalex, opts.newWork.authors) : []);
+    return fileNewWork(file, ctx, opts.newWork, authors, { sha256, meta, fullText, usable, layoutPages, readingPages, page1, poppler, warnings });
   }
 
   // 3. Identify the work.
@@ -362,14 +373,15 @@ export function checkNewWork(n: NewWork, now: Date): void {
 
 /**
  * Files the PDF under a newly minted PKB- key, on the human's word that OpenAlex doesn't have the
- * work. No lookup: its identifiers, year and version are the human's. It has no authors (a Person
- * needs an ORCID or an OpenAlex ID), no references and no venue. A HAL ID the library already files
- * is refused, changing nothing.
+ * work. No lookup of the work: its identifiers, year, version and authors are the human's (the authors
+ * named by OpenAlex author ID or ORCID and looked up as people, since a Person needs one of those). It
+ * has no references and no venue. A HAL ID the library already files is refused, changing nothing.
  */
 async function fileNewWork(
   file: string,
   ctx: IngestContext,
   n: NewWork,
+  authors: MetaAuthor[],
   pdf: {
     sha256: string;
     meta?: PdfInfo;
@@ -424,7 +436,8 @@ async function fileNewWork(
     title,
     year: n.year,
     years: n.version ? { [n.version]: n.year } : {},
-    authors: [],
+    authors,
+    ...(authors.length ? { authorsFrom: AUTHORS_FROM } : {}),
     references: [],
     pdf: {
       file: file_('pdf', 'pdf'),

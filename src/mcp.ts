@@ -31,6 +31,11 @@ import {
 const WORK = { type: 'string', description: 'A work reference: work key (W… or PKB-…), OpenAlex W-id, DOI, arXiv:<id>, HAL ID (hal-…), or a TheBrain thought ID.' };
 const STATUS = { type: 'string', enum: ['verified', 'resolved', 'unresolved'] };
 const ONLY = { type: 'array', items: { type: 'string' }, description: 'OpenAlex W-ids: expand only these (from a preview).' };
+const AUTHORS = {
+  type: 'array',
+  items: { type: 'string' },
+  description: "With new: the work's authors, in order, from the human: OpenAlex author IDs (A…) or ORCIDs, never names.",
+};
 const WRITE = { type: 'boolean', description: 'Make the stubs and links. Without it (the default), a preview: nothing is written.' };
 
 type Schema = { type: 'object'; properties: Record<string, Record<string, unknown>>; required?: string[] };
@@ -133,7 +138,8 @@ export const TOOLS: ToolDef[] = [
       '`id` names the work (W-id, DOI or arXiv ID) for one PDF that went to review. `reprintOf` (the human\'s word only) says the one PDF ' +
       'reprints that work (an anthology chapter, say): it is filed under the original\'s key, with the Reprint tag. ' +
       '`new: true` (the human\'s word only, never your guess) files the one PDF as a work OpenAlex doesn\'t have (a tech report, a thesis) ' +
-      'under a new PKB- key, with `year` (required, from the human), `title` (default: the PDF\'s), `hal` (a HAL ID or URL) and `version`.',
+      'under a new PKB- key, with `year` (required, from the human), `title` (default: the PDF\'s), `hal` (a HAL ID or URL), `version` and ' +
+      '`authors` (the human\'s, in order: OpenAlex author IDs or ORCIDs, never names).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -145,6 +151,7 @@ export const TOOLS: ToolDef[] = [
         title: { type: 'string', description: "With new: the title (default: the PDF's Title field, or page 1's title)." },
         hal: { type: 'string', description: 'With new: a HAL ID (hal-00637048) or HAL URL.' },
         version: { type: 'string', enum: ['techreport', 'preprint', 'published'], description: 'With new: which version the PDF is.' },
+        authors: AUTHORS,
       },
     },
     readOnly: false,
@@ -162,6 +169,20 @@ export const TOOLS: ToolDef[] = [
     },
     readOnly: false,
     run: (t, a) => t.markReprint(a as { work: string; original: string }),
+  },
+  {
+    name: 'pubkb_add_authors',
+    description:
+      "Add authors to a PKB- work (the human's word only; OpenAlex works get theirs from OpenAlex), after the ones it has, each by OpenAlex " +
+      'author ID or ORCID (looked up in OpenAlex, free), never by name. Writes the meta file, then Person thoughts linked to the work (Authored). ' +
+      'A person it already lists is skipped (result unchanged when all are); nothing is removed or reordered.',
+    inputSchema: {
+      type: 'object',
+      properties: { work: WORK, authors: { ...AUTHORS, minItems: 1, description: 'The authors to add, in order: OpenAlex author IDs (A…) or ORCIDs.' } },
+      required: ['work', 'authors'],
+    },
+    readOnly: false,
+    run: (t, a) => t.addAuthors(a as { work: string; authors: string[] }),
   },
   {
     name: 'pubkb_add',

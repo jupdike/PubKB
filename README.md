@@ -133,8 +133,10 @@ pubkb ingest --json               # the results as JSON
 pubkb ingest ingest/review/x.pdf --id 10.1234/abcd   # file a reviewed PDF as this work
 pubkb ingest x.pdf --id W2 --reprint-of W1           # x.pdf is record W2, a reprint of W1
 pubkb reprint W2 --of W1          # re-file a work already filed as W2 under W1
-pubkb ingest ingest/review/x.pdf --new --year 2011 --hal hal-00637048 --version techreport
-                                  # a work OpenAlex doesn't have: a new PKB- key
+pubkb ingest ingest/review/x.pdf --new --year 2011 --hal hal-00637048 --version techreport \
+    --author A5011884066          # a work OpenAlex doesn't have: a new PKB- key
+pubkb authors hal-00637048 --author 0000-0002-1825-0097
+                                  # add an author to a PKB- work already filed
 pubkb ingest --no-brain           # the library only; pubkb sync writes the brain later
 ```
 
@@ -165,9 +167,11 @@ records, so you say which is which with `--reprint-of` or `pubkb reprint`.
 
 A work OpenAlex doesn't have (a tech report, a thesis, the long version of a
 conference paper) is filed with `--new`, only on your word: pubkb mints a
-`PKB-` key and takes the year, title, HAL ID and version (`techreport`,
-`preprint` or `published`) from you. It never decides this on its own: a PDF it
-can't identify goes to review.
+`PKB-` key and takes the year, title, HAL ID, version (`techreport`,
+`preprint` or `published`) and authors from you. It never decides this on its own: a PDF it
+can't identify goes to review. Name each author by OpenAlex author ID or ORCID,
+never by name; `pubkb authors` adds authors to a `PKB-` work later, after the ones
+it has.
 
 Ingest never downloads a PDF. It needs `pdfinfo` (part of Poppler, like
 `pdftotext`). The details are in [docs/DATA-MODEL.md](docs/DATA-MODEL.md#ingest).

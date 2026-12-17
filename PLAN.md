@@ -166,6 +166,18 @@ Each phase ends with something that works on its own.
       into the `Same work` jump in place: a PATCH of its relation and type, no
       delete. A link the human gave another type is never touched.
 
+- [x] **Authors of `PKB-` works: the human's IDs.** A `PKB-` work had no
+      authors (no OpenAlex record of the work), so its thought floated free of
+      its people, even when OpenAlex knows them from another record (first
+      case: Balabonski, A5011884066, on W4241544125 and W2091382363 but not on
+      hal-00637048). Now the human names them by OpenAlex author ID or ORCID:
+      `--author` on `ingest --new`, or `pubkb authors` / `pubkb_add_authors`
+      for a work already filed. Each is looked up (free, cached) before
+      anything is written; never a name. Append-only: a person already listed
+      is skipped, nothing removed or reordered. `authorsFrom` in the meta file
+      says they're the human's word. No institutions (the affiliation at the
+      time isn't known). Works keyed by OpenAlex are refused.
+
 ## Open decisions
 
 - [ ] **Translations.** First case: W1953389930, a Russian translation (on

@@ -30,6 +30,8 @@ export interface WorkMeta {
   year?: number;
   years?: Record<string, number>;
   authors?: { position?: number; name: string; openalex?: string; orcid?: string; institutions?: string[] }[];
+  /** A PKB- work only: where its authors came from (the human's word; DATA-MODEL.md, "New works"). */
+  authorsFrom?: string;
   /** The authors' institutions by OpenAlex ID: names and ROR IDs for Organization thoughts. */
   institutions?: Record<string, { name?: string; ror?: string }>;
   venue?: { openalex?: string; name?: string; type?: string; issn_l?: string };

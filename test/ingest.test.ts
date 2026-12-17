@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { ArxivClient } from '../src/core/arxiv.ts';
 import { buildMeta, type IngestContext, type IngestOptions, type IngestResult, ingest } from '../src/core/ingest.ts';
+import { addAuthors } from '../src/core/authors.ts';
 import { fileAsReprint } from '../src/core/reprint.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
 import { AliasIndex, readMeta } from '../src/core/meta.ts';
@@ -32,6 +33,14 @@ const authorships: Work['authorships'] = [
     institutions: [{ id: 'https://openalex.org/I1', display_name: 'Analytical Engine Lab' }],
   },
   { author: { id: 'https://openalex.org/A2', display_name: 'Alan Turing', orcid: null }, institutions: [] },
+];
+/** People OpenAlex knows (its /authors endpoint): authors a PKB- work can be given by ID or ORCID. */
+const ADA_ORCID = '0000-0002-1825-0097';
+const GRACE_ORCID = '0000-0002-1694-233X';
+const AUTHORS = [
+  { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: `https://orcid.org/${ADA_ORCID}` },
+  { id: 'https://openalex.org/A2', display_name: 'Alan Turing', orcid: null },
+  { id: 'https://openalex.org/A7', display_name: 'Grace Hopper', orcid: `https://orcid.org/${GRACE_ORCID}` },
 ];
 const arxivLocation = (id: string) => ({ source: ARXIV_SOURCE, landing_page_url: `https://arxiv.org/abs/${id}`, is_published: false, version: 'submittedVersion' as const });
 
@@ -186,6 +195,11 @@ async function harness(searchResults: (filter: string) => Work[] = () => []): Pr
   const openalexFetch = fakeFetch((url) => {
     const p = decodeURIComponent(url.pathname);
     if (p === '/works') return json(200, { meta: { count: 0 }, results: searchResults(url.searchParams.get('filter') ?? '') });
+    const author = /^\/authors\/(?:orcid:(.+)|(A\d+))$/.exec(p);
+    if (author) {
+      const a = AUTHORS.find((x) => (author[1] ? x.orcid === `https://orcid.org/${author[1]}` : x.id.endsWith(`/${author[2]}`)));
+      return a ? json(200, a) : json(404, { error: 'not found' });
+    }
     const arxiv = /^\/works\/arxiv:(.+)$/.exec(p)?.[1];
     const doi = /^\/works\/doi:(.+)$/.exec(p)?.[1];
     const w = /^\/works\/(W\d+)$/.exec(p)?.[1];
@@ -817,6 +831,82 @@ test('--new: a PDF OpenAlex lacks is filed under a minted PKB- key, with the hum
     const titled = one(await h.run(other, { newWork: { year: 2012, title: 'Pebbles Again: A Thesis' } }), 'added');
     assert.deepEqual((await readMeta(h.lib, titled.key)).discrepancies, ["The title isn't on page 1."]);
     assert.notEqual(titled.key, added.key);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('--new with authors: each looked up by OpenAlex author ID or ORCID, Person thoughts linked Authored; wrong ones change nothing', { skip }, async () => {
+  const h = await harness();
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+    const pdf = makePdf({ pages: [['Notes on the Engine', 'Ada Lovelace and Grace Hopper', 'Abstract', 'Notes, at length.', '1 Introduction', ...body(4)]] });
+    const file = await h.drop('notes.pdf', pdf);
+
+    // A name, an unknown ID, or one person twice: refused before anything is written.
+    await assert.rejects(h.run(file, { newWork: { year: 1843, authors: ['Ada Lovelace'] } }), /A name doesn't identify a person/);
+    await assert.rejects(h.run(file, { newWork: { year: 1843, authors: ['A1', 'A999'] } }), /OpenAlex doesn't know the author A999/);
+    await assert.rejects(h.run(file, { newWork: { year: 1843, authors: ['A1', `https://orcid.org/${ADA_ORCID}`] } }), /both name Ada Lovelace/);
+    assert.ok(existsSync(file));
+    assert.deepEqual(await readdir(h.paths.metaDir), []);
+
+    // The human's order; an ORCID finds the person's OpenAlex ID, and an ID finds the ORCID.
+    const added = one(await h.run(file, { newWork: { year: 1843, version: 'techreport', authors: ['A1', `orcid:${GRACE_ORCID}`] } }), 'added');
+    const meta = await readMeta(h.lib, added.key);
+    assert.deepEqual(meta.authors, [
+      { position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: ADA_ORCID },
+      { position: 2, name: 'Grace Hopper', openalex: 'A7', orcid: GRACE_ORCID },
+    ]);
+    assert.equal(meta.authorsFrom, "the human's word (OpenAlex author IDs or ORCIDs)");
+    assert.ok(added.brain && !('error' in added.brain));
+    const id = added.brain.thoughtId;
+    const people = brain.parentsOf(id).filter((t) => brain.ofType('Person').some((x) => x.id === t.id));
+    assert.deepEqual(people.map((t) => t.name).sort(), ['Ada Lovelace', 'Grace Hopper']);
+    for (const person of people) assert.equal(brain.linkTypeOf(person.id, id), 'Authored');
+    assert.deepEqual(brain.tagsOf(people.find((t) => t.name === 'Ada Lovelace')!.id), ['Verified'], 'an ORCID makes a Verified Person');
+    assert.match(pubkbBlockOf(brain.notes.get(id)!) ?? '', /authors: A1 \(1\), A7 \(2\)/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('addAuthors: the human adds authors to a PKB- work, after the ones it has; never to an OpenAlex work', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [BY_TITLE]));
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+    const file = await h.drop('long.pdf', makePdf({ pages: [['Pebbles on an Infinite Beach of Numbers', 'Ada Lovelace', 'Long version', ...body(6)]] }));
+    const work = one(await h.run(file, { newWork: { year: 2011, hal: 'hal-00637048' } }), 'added');
+    assert.deepEqual((await readMeta(h.lib, work.key)).authors, []);
+
+    // By HAL ID; the work's thought gets the Person and the Authored link.
+    const first = await addAuthors(h.ctx, 'hal-00637048', ['A1']);
+    assert.equal(first.result, 'added');
+    assert.deepEqual(first.authors.map((a) => [a.position, a.openalex]), [[1, 'A1']]);
+    const id = (await readMeta(h.lib, work.key)).brain!.thoughtId!;
+    const ada = brain.ofType('Person').find((t) => t.name === 'Ada Lovelace')!;
+    assert.equal(brain.linkTypeOf(ada.id, id), 'Authored');
+
+    // Again with a second person: Ada is kept where she is, Alan comes after her.
+    const second = await addAuthors(h.ctx, work.key, [`https://orcid.org/${ADA_ORCID}`, 'A2']);
+    assert.equal(second.result, 'added');
+    assert.deepEqual(second.result === 'added' && second.added.map((a) => [a.position, a.name]), [[2, 'Alan Turing']]);
+    assert.deepEqual((await readMeta(h.lib, work.key)).authors!.map((a) => a.openalex), ['A1', 'A2']);
+
+    // Everyone already there: unchanged, and the brain has nothing to write.
+    const writes = brain.client.usage.writes;
+    const same = await addAuthors(h.ctx, work.key, ['A2']);
+    assert.equal(same.result, 'unchanged');
+    assert.equal(brain.client.usage.writes, writes);
+
+    // An OpenAlex work, a work the library lacks, a name: refused.
+    const conference = one(await h.run(await h.drop('short.pdf', makePdf({ pages: [['Pebbles on an Infinite Beach of Numbers', 'Ada Lovelace', ...body(4)]] }))), 'added');
+    await assert.rejects(addAuthors(h.ctx, conference.key, ['A7']), /its authors come from OpenAlex/);
+    await assert.rejects(addAuthors(h.ctx, 'hal-99999999', ['A7']), /The library has no work hal-99999999/);
+    await assert.rejects(addAuthors(h.ctx, work.key, ['Grace Hopper']), /A name doesn't identify a person/);
+    await assert.rejects(addAuthors(h.ctx, work.key, []), /Name at least one author/);
+    assert.deepEqual((await readMeta(h.lib, work.key)).authors!.map((a) => a.openalex), ['A1', 'A2']);
   } finally {
     await h.cleanup();
   }

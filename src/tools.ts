@@ -14,6 +14,7 @@ import { BrainWriter, statusOf } from './core/brain.ts';
 import type { Config } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './core/ids.ts';
+import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { ingest, type NewWork, titleOf } from './core/ingest.ts';
 import { byCitations, frontierCandidates, frontierPool, rankFrontier, stubOf } from './core/fanout.ts';
 import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
@@ -355,14 +356,16 @@ export class PubkbTools {
     return a.write ? this.#serial(run) : run();
   }
 
-  async ingest(a: { path?: string; id?: string; reprintOf?: string; new?: boolean; year?: number; title?: string; hal?: string; version?: string }) {
+  async ingest(a: { path?: string; id?: string; reprintOf?: string; new?: boolean; year?: number; title?: string; hal?: string; version?: string; authors?: string[] }) {
     return this.#serial(() =>
       this.#metered(async () => {
         const lib = this.#ctx.config.libraryDir;
         const target = a.path ? (path.isAbsolute(a.path) ? a.path : path.join(lib, a.path)) : undefined;
         const writer = this.#writerOrReason();
-        const extras = (['year', 'title', 'hal', 'version'] as const).filter((k) => a[k] !== undefined);
-        if (!a.new && extras.length) throw new ToolError(`${extras.join(', ')} only go with new: true.`);
+        const extras = (['year', 'title', 'hal', 'version', 'authors'] as const).filter((k) => a[k] !== undefined);
+        if (!a.new && extras.length) {
+          throw new ToolError(`${extras.join(', ')} only go with new: true.${a.authors ? ' To add authors to a work already filed: pubkb_add_authors.' : ''}`);
+        }
         if (a.new && !a.path) throw new ToolError('new files one PDF: give its path.');
         const newWork: NewWork | undefined = a.new
           ? {
@@ -370,6 +373,7 @@ export class PubkbTools {
               ...(a.title !== undefined ? { title: a.title } : {}),
               ...(a.hal ? { hal: a.hal } : {}),
               ...(a.version ? { version: a.version as PdfVersion } : {}),
+              ...(a.authors?.length ? { authors: a.authors } : {}),
             }
           : undefined;
         let results;
@@ -390,6 +394,32 @@ export class PubkbTools {
         return {
           results: results.map((r) => ({ ...r, ...('brain' in r && r.brain && 'thoughtId' in r.brain ? { thoughtId: r.brain.thoughtId } : {}) })),
           ...(results.length === 0 ? { note: `No PDFs in ${target ?? 'the inbox'}.` } : {}),
+          ...(typeof writer === 'string' ? { brain: `not written: ${writer}. Run pubkb sync once it's fixed.` } : {}),
+        };
+      }),
+    );
+  }
+
+  async addAuthors(a: { work: string; authors: string[] }) {
+    return this.#serial(() =>
+      this.#metered(async () => {
+        const w = await this.#resolve(a.work);
+        if (!w.key) throw new ToolError(`${a.work} isn't in the library. Only a PKB- work takes authors on the human's word.`);
+        const writer = this.#writerOrReason();
+        let r: AddAuthorsResult;
+        try {
+          r = await addAuthors(
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            w.key,
+            a.authors ?? [],
+          );
+        } catch (err) {
+          if (isUnreachable(err)) throw err;
+          throw new ToolError((err as Error).message);
+        }
+        return {
+          ...r,
+          ...(r.brain && 'thoughtId' in r.brain ? { thoughtId: r.brain.thoughtId } : {}),
           ...(typeof writer === 'string' ? { brain: `not written: ${writer}. Run pubkb sync once it's fixed.` } : {}),
         };
       }),

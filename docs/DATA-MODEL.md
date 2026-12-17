@@ -180,6 +180,8 @@ Fields worth explaining:
   `authors[].institutions`, so that Organization thoughts can be made from
   the meta file alone. `pubkb sync` fills it in for meta files written before
   it existed (from the cached OpenAlex record).
+- `authorsFrom`: `PKB-` works only. Where `authors` came from: the human's
+  word (OpenAlex author IDs or ORCIDs; "New works").
 - `brain.thoughtId`: the Publication thought, written by `pubkb sync` (and by
   ingest) right after the thought is created. Like `pdf.source`, it's personal.
 
@@ -255,7 +257,8 @@ and its note then leave `review/`.
 ## New works
 
 `pubkb ingest <pdf> --new --year <yyyy> [--title <t>] [--hal <id>] [--version
-techreport|preprint|published]` (MCP: `pubkb_ingest` with `new: true`) files
+techreport|preprint|published] [--author <A-id|ORCID>]…` (MCP: `pubkb_ingest`
+with `new: true`) files
 one PDF as a work OpenAlex doesn't have: a tech report, a thesis, the long
 version of a conference paper. It's the human's word, so nothing is looked up:
 
@@ -268,10 +271,25 @@ version of a conference paper. It's the human's word, so nothing is looked up:
   the human named goes in `identifiedBy` and `versionFrom`. A HAL ID the
   library already files is an error, and nothing moves.
 - `version`: `techreport` (the `Tech report` tag), `preprint` or `published`.
-- No authors, references or venue: without OpenAlex there are no IDs for
-  Person, Organization or Venue thoughts (CLAUDE.md, rule 7). The abstract, if
-  one is clipped, comes from the PDF.
+- `authors`: only the ones the human names, in order, each by OpenAlex author
+  ID or ORCID, never by name (CLAUDE.md, rules 6 and 7). Each is looked up in
+  OpenAlex (a free singleton, cached) for the person's name and other ID,
+  before anything is written: a name, an ID OpenAlex doesn't know, an ORCID
+  whose OpenAlex author lists another one, or one person named twice is an
+  error, and nothing moves. They become Person thoughts linked `Authored`, as
+  for any work. `authorsFrom` records that they're the human's word. No
+  `institutions`: an author's affiliation at the time isn't known.
+- No references or venue: without an OpenAlex record of the work there are no
+  IDs for them. The abstract, if one is clipped, comes from the PDF.
 - The same PDF again (same SHA-256) is `exists`, as for any PDF.
+
+**Adding authors later.** `pubkb authors <work> --author <A-id|ORCID>…` (MCP:
+`pubkb_add_authors`), on the human's word, adds authors to a `PKB-` work
+already filed (named by its key or HAL ID), after the ones it has: a person it
+already lists (same OpenAlex ID or ORCID) is skipped, and nothing is removed or
+reordered. The meta file is written, then the brain synced. All of them already
+there: `unchanged`. A work keyed by OpenAlex is refused: its authors come from
+OpenAlex.
 
 The writes are those of any ingest, in the same order. A crash before the meta
 file leaves a PDF under a key nothing points to; the next run mints another

@@ -4,6 +4,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ArxivClient } from './core/arxiv.ts';
+import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { BrainWriter, type SyncResult } from './core/brain.ts';
 import { type Config, ConfigError, loadConfig } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
@@ -32,10 +33,17 @@ Commands:
                     that went to ingest/review/. --reprint-of says the PDF
                     reprints that work: it's filed under the original's key.
   ingest <pdf> --new --year <yyyy> [--title <t>] [--hal <id>]
-                [--version techreport|preprint|published] [--no-brain] [--json]
+                [--version techreport|preprint|published]
+                [--author <A-id|ORCID>]... [--no-brain] [--json]
                     The human's word that OpenAlex doesn't have the work (a
                     tech report, a thesis): it's filed under a new PKB- key,
-                    with the year, title, HAL ID and version given here.
+                    with the year, title, HAL ID, version and authors given
+                    here. Each --author (in order) is an OpenAlex author ID
+                    or an ORCID, looked up in OpenAlex; never a name.
+  authors <work> --author <A-id|ORCID>... [--no-brain] [--json]
+                    The human's word: add authors to a PKB- work (its key or
+                    HAL ID), after the ones it has, and link their Person
+                    thoughts to it. Never removes or reorders an author.
   reprint <work> --of <ref> [--no-brain] [--json]
                     Re-file a work already in the library as a reprint of
                     another: its files move to the original's key, and its
@@ -74,6 +82,8 @@ async function main(argv: string[]): Promise<number> {
       return ingestCommand(args);
     case 'reprint':
       return reprintCommand(args);
+    case 'authors':
+      return authorsCommand(args);
     case 'init':
       return initCommand(args);
     case 'sync':
@@ -131,6 +141,7 @@ async function ingestCommand(args: string[]): Promise<number> {
   let toBrain = true;
   let isNew = false;
   const newWork: Partial<Record<'year' | 'title' | 'hal' | 'version', string>> = {};
+  const authors: string[] = [];
   const VALUE_FLAGS: Record<string, string> = {
     '--id': 'a W-id, DOI or arXiv ID',
     '--reprint-of': 'a W-id, DOI or arXiv ID',
@@ -138,6 +149,7 @@ async function ingestCommand(args: string[]): Promise<number> {
     '--title': 'a title',
     '--hal': 'a HAL ID or URL',
     '--version': 'techreport, preprint or published',
+    '--author': 'an OpenAlex author ID (A…) or an ORCID',
   };
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -152,6 +164,7 @@ async function ingestCommand(args: string[]): Promise<number> {
       }
       if (a === '--id') id = value;
       else if (a === '--reprint-of') reprintOf = value;
+      else if (a === '--author') authors.push(value);
       else newWork[a.slice(2) as keyof typeof newWork] = value;
     } else if (a.startsWith('--')) {
       console.error(`Unknown option: ${a}\n\n${USAGE}`);
@@ -162,8 +175,9 @@ async function ingestCommand(args: string[]): Promise<number> {
       return 2;
     }
   }
-  if (!isNew && Object.keys(newWork).length) {
-    console.error(`${Object.keys(newWork).map((k) => `--${k}`).join(', ')} only go with --new.`);
+  const extras = [...Object.keys(newWork), ...(authors.length ? ['author'] : [])];
+  if (!isNew && extras.length) {
+    console.error(`${extras.map((k) => `--${k}`).join(', ')} only go with --new.${authors.length ? ' To add authors to a work already filed: pubkb authors.' : ''}`);
     return 2;
   }
   if (isNew && !target) {
@@ -176,6 +190,7 @@ async function ingestCommand(args: string[]): Promise<number> {
         ...(newWork.title ? { title: newWork.title } : {}),
         ...(newWork.hal ? { hal: newWork.hal } : {}),
         ...(newWork.version ? { version: newWork.version as PdfVersion } : {}),
+        ...(authors.length ? { authors } : {}),
       }
     : undefined;
 
@@ -261,6 +276,62 @@ async function reprintCommand(args: string[]): Promise<number> {
             localWorkUrls(config, r.key).page,
           ]
         : [`unchanged ${r.key} is already filed as this reprint`, ...(r.brain ? formatBrain(r.brain) : [])];
+    console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
+  }
+  return r.brain && 'error' in r.brain ? 1 : 0;
+}
+
+async function authorsCommand(args: string[]): Promise<number> {
+  let work: string | undefined;
+  const authors: string[] = [];
+  let asJson = false;
+  let toBrain = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') asJson = true;
+    else if (a === '--no-brain') toBrain = false;
+    else if (a === '--author') {
+      const value = args[++i];
+      if (!value) {
+        console.error('--author needs an OpenAlex author ID (A…) or an ORCID.');
+        return 2;
+      }
+      authors.push(value);
+    } else if (a.startsWith('--')) {
+      console.error(`Unknown option: ${a}\n\n${USAGE}`);
+      return 2;
+    } else if (work === undefined) work = a;
+    else {
+      console.error('Name one work.');
+      return 2;
+    }
+  }
+  if (!work || !authors.length) {
+    console.error(`Name the work and, with --author, each author to add.\n\n${USAGE}`);
+    return 2;
+  }
+
+  const config = loadConfig();
+  const paths = libraryPaths(config.libraryDir);
+  const openalex = openAlexClient(config, paths.openalexCache);
+  const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const writer = toBrain ? brainWriter(config, openalex) : undefined;
+  if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
+  let r: AddAuthorsResult;
+  try {
+    r = await addAuthors({ ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, work, authors);
+  } catch (err) {
+    console.error((err as Error).message);
+    return 1;
+  }
+  if (asJson) console.log(JSON.stringify({ ...r, usage: { openalex: openalex.usage } }, null, 2));
+  else {
+    const who = (list: typeof r.authors) => list.map((a) => `${a.position}. ${a.name || a.openalex} (${[a.openalex, a.orcid].filter(Boolean).join(', ')})`);
+    const lines = [
+      r.result === 'added' ? `added    ${r.added.length} author${r.added.length === 1 ? '' : 's'} to ${r.key}${r.title ? `  "${r.title}"` : ''}` : `unchanged ${r.key} already lists every person named`,
+      ...who(r.authors),
+      ...(r.brain ? formatBrain(r.brain) : []),
+    ];
     console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
   }
   return r.brain && 'error' in r.brain ? 1 : 0;

@@ -81,10 +81,10 @@ const W900 = work('W900', 'Edges we never drew.', {
   referenced_works: ['https://openalex.org/W200', 'https://openalex.org/W100'],
 });
 const WORKS = new Map([W300, W500, W600, W700, W800, W900].map((w) => [w.id.slice(w.id.lastIndexOf('/') + 1), w]));
-const AUTHORS: Record<string, { id: string; orcid: string | null }> = {
-  A1: { id: 'https://openalex.org/A1', orcid: `https://orcid.org/${ADA_ORCID}` },
-  A2: { id: 'https://openalex.org/A2', orcid: null },
-  A3: { id: 'https://openalex.org/A3', orcid: `https://orcid.org/${THIRD_ORCID}` },
+const AUTHORS: Record<string, { id: string; display_name: string; orcid: string | null }> = {
+  A1: { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: `https://orcid.org/${ADA_ORCID}` },
+  A2: { id: 'https://openalex.org/A2', display_name: 'Alan Turing', orcid: null },
+  A3: { id: 'https://openalex.org/A3', display_name: 'Grace Hopper', orcid: `https://orcid.org/${THIRD_ORCID}` },
 };
 
 function openalexRoute(url: URL): Response {
@@ -101,6 +101,10 @@ function openalexRoute(url: URL): Response {
     return w ? json(200, w) : json(404, {});
   }
   if ((m = /^\/authors\/(A\d+)$/.exec(p))) return AUTHORS[m[1]!] ? json(200, AUTHORS[m[1]!]) : json(404, {});
+  if ((m = /^\/authors\/orcid:(.+)$/.exec(p))) {
+    const a = Object.values(AUTHORS).find((x) => x.orcid === `https://orcid.org/${m![1]}`);
+    return a ? json(200, a) : json(404, {});
+  }
   if (p === '/works') {
     const filter = url.searchParams.get('filter') ?? '';
     if (filter.startsWith('ids.openalex:')) {
@@ -199,12 +203,12 @@ async function harness() {
 
 // ---- Tests ----------------------------------------------------------------------
 
-test('tools/list: the fourteen tools, read-only ones marked, schemas with required arguments', async () => {
+test('tools/list: the fifteen tools, read-only ones marked, schemas with required arguments', async () => {
   const h = await harness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [
-      'pubkb_add', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
+      'pubkb_add', 'pubkb_add_authors', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
       'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_reprint', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
       'pubkb_verify_person',
     ]);
@@ -745,7 +749,7 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
     for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
     const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
-    assert.equal(list.result.tools.length, 14);
+    assert.equal(list.result.tools.length, 15);
     const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
     assert.deepEqual(found.matches, []);
     assert.match(stderr, /pubkb mcp: serving the library/);
@@ -818,6 +822,36 @@ test('pubkb_ingest new: a PKB- work with its HAL ID, found by that ID, linked Sa
     const same = await h.call('pubkb_link_same_work', { a: x.key, b: 'W200' });
     assert.equal(same.result, 'linked');
     assert.equal(h.brain.linkTypeOf(x.thoughtId, await h.thoughtOf('W200')), 'Same work');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_ingest new with authors, then pubkb_add_authors: Person thoughts linked Authored; OpenAlex works refused', { skip: noPoppler }, async () => {
+  const h = await harness();
+  try {
+    const pdf = makePdf({ pages: [['Edges We Never Drew', 'Ada Lovelace and Grace Hopper', 'Long version', 'Abstract', 'We draw no edges, at length.', '1 Introduction', 'Body text.']] });
+    await writeFile(path.join(h.paths.review, 'long.pdf'), pdf);
+
+    assert.match((await h.call('pubkb_ingest', { path: 'ingest/review/long.pdf', authors: ['A1'] })).error, /authors only go with new: true\. To add authors to a work already filed: pubkb_add_authors/);
+    assert.match((await h.call('pubkb_ingest', { path: 'ingest/review/long.pdf', new: true, year: 2011, authors: ['Ada Lovelace'] })).error, /A name doesn't identify a person/);
+
+    const r = await h.call('pubkb_ingest', { path: 'ingest/review/long.pdf', new: true, year: 2011, hal: 'hal-00637048', version: 'techreport', authors: ['A1'] });
+    const [x] = r.results;
+    assert.equal(x.result, 'added', JSON.stringify(x));
+    const ada = h.brain.ofType('Person').find((t) => t.name === 'Ada Lovelace')!;
+    assert.equal(h.brain.linkTypeOf(ada.id, x.thoughtId), 'Authored');
+
+    const more = await h.call('pubkb_add_authors', { work: 'hal-00637048', authors: [`https://orcid.org/${THIRD_ORCID}`, 'A1'] });
+    assert.equal(more.result, 'added', JSON.stringify(more));
+    assert.equal(more.thoughtId, x.thoughtId);
+    assert.deepEqual(more.added.map((a: { name: string; position: number }) => [a.position, a.name]), [[2, 'Grace Hopper']]);
+    const grace = h.brain.ofType('Person').find((t) => t.name === 'Grace Hopper')!;
+    assert.equal(h.brain.linkTypeOf(grace.id, x.thoughtId), 'Authored');
+    assert.equal((await h.call('pubkb_add_authors', { work: x.key, authors: ['A3'] })).result, 'unchanged');
+
+    assert.match((await h.call('pubkb_add_authors', { work: 'W200', authors: ['A3'] })).error, /its authors come from OpenAlex/);
+    assert.match((await h.call('pubkb_add_authors', { work: x.key, authors: 'A3' })).error, /authors must be a list of strings/);
   } finally {
     await h.cleanup();
   }

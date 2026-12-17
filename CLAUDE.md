@@ -36,7 +36,10 @@ All of these share `src/core/`.
   named in `pubkb-brain.txt`, with the types under its home thought.
 - `pubkb ingest [path]` — the same pipeline as the MCP tool, run from the shell.
   It writes the library, then the brain. `--new` files one PDF under a new
-  `PKB-` key, only on the human's word (DATA-MODEL.md, "New works").
+  `PKB-` key, only on the human's word (DATA-MODEL.md, "New works"), with
+  `--author` for each author (OpenAlex author ID or ORCID).
+- `pubkb authors <work> --author <ref>…` — adds authors to a `PKB-` work, on
+  the human's word, after the ones it has.
 - `pubkb sync [key…]` — writes works from the library to the brain.
 - `pubkb links [--check]` — gives every untyped link between pubkb's thoughts
   its link type (DATA-MODEL.md, "Links").
@@ -106,6 +109,7 @@ All of these share `src/core/`.
 |---|---|
 | "Add `<path to PDF>`" / "ingest the inbox" | `pubkb_ingest` |
 | "X isn't in OpenAlex" / "file it as a new work" (a tech report, a thesis) | `pubkb_ingest` with `new: true`, the year from the human, and its HAL ID and `version` if given. Only on the human's word |
+| "X (a `PKB-` work) is by Y" | `pubkb_add_authors` with Y's OpenAlex author ID or ORCID. Never a name: if you only have the name, find the ID (another record of the work, the Person thought in the brain) and say where it came from |
 | "X and Y are the same work" | `pubkb_link_same_work`; if refused over a Cites link, `replaceCites: true` (the human's word is what allows it) |
 | "X is a reprint of Y" | `pubkb_mark_reprint` (already filed) or `pubkb_ingest` with `reprintOf` (a new PDF). Only on the human's word: OpenAlex doesn't link reprints to originals |
 | "Add `<DOI \| arXiv ID \| title>`" (no PDF) | `pubkb_add`: resolve it, create a Resolved stub, and report where open-access copies are |
