@@ -12,6 +12,7 @@ import { BrainError } from './core/brain.ts';
 import { type Config, loadConfig } from './core/config.ts';
 import { isUnreachable } from './core/http.ts';
 import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
+import { CANDIDATES_DEFAULT, CANDIDATES_MAX, TOP_WORKS_DEFAULT, TOP_WORKS_MAX } from './core/author-candidates.ts';
 import { MAX_PER_PAGE, OpenAlexKeyMissingError, openAlexClient } from './core/openalex.ts';
 import { TheBrainClient } from './core/thebrain.ts';
 import { WorkRefError } from './core/works.ts';
@@ -129,6 +130,28 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { type: 'object', properties: { n: { type: 'integer', minimum: 1, maximum: FRONTIER_MAX, description: `How many (default ${FRONTIER_DEFAULT}).` }, near: WORK } },
     readOnly: true,
     run: (t, a) => t.frontier(a as { n?: number; near?: string }),
+  },
+  {
+    name: 'pubkb_author_candidates',
+    description:
+      "OpenAlex's candidates for a person, for the human to choose from: the author of a work that OpenAlex lists without an author ID " +
+      '(give work, and position when it has several), or anyone by name. CANDIDATES ONLY: it never decides who the person is and writes nothing. ' +
+      'Each candidate has its OpenAlex author ID, name, ORCID, works count, last known institutions, top works, the work\'s co-authors it has ' +
+      'written with, the Person thoughts already carrying its author ID or ORCID, and the library works listing it. Never pick one yourself: ' +
+      'a name never identifies a person. Costs one author search ($0.001), and $0.0001 per candidate for top works plus $0.0001 for shared ' +
+      'co-authors, all cached.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        work: { ...WORK, description: `${WORK.description} Its unidentified author is the one looked for; its identified authors are the co-authors checked.` },
+        position: { type: 'integer', minimum: 1, description: "With work: which author (1 = first). Default: the work's one author without an OpenAlex ID." },
+        name: { type: 'string', description: 'The name to search for. Default: the name the work prints for that author.' },
+        limit: { type: 'integer', minimum: 1, maximum: CANDIDATES_MAX, description: `Candidates (default ${CANDIDATES_DEFAULT}).` },
+        topWorks: { type: 'integer', minimum: 0, maximum: TOP_WORKS_MAX, description: `Most cited works per candidate (default ${TOP_WORKS_DEFAULT}; 0 skips them and their cost).` },
+      },
+    },
+    readOnly: true,
+    run: (t, a) => t.authorCandidates(a as Parameters<PubkbTools['authorCandidates']>[0]),
   },
   {
     name: 'pubkb_ingest',

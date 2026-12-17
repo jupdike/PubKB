@@ -15,6 +15,7 @@ import type { Config } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './core/ids.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
+import { authorCandidates, CandidateError } from './core/author-candidates.ts';
 import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
 import { ingest, type NewWork, titleOf } from './core/ingest.ts';
 import { byCitations, frontierCandidates, frontierPool, rankFrontier, stubOf } from './core/fanout.ts';
@@ -320,6 +321,24 @@ export class PubkbTools {
         note: "Ranked by how many Verified works cite each one. pubkb doesn't download PDFs: fetch one yourself, put it in the inbox, and run pubkb_ingest.",
         ...(brainError ? { brainError } : {}),
       };
+    });
+  }
+
+  /**
+   * OpenAlex's candidates for a person: the author of a work OpenAlex didn't identify, or a name. For
+   * the human to choose from; it decides nothing and writes nothing.
+   */
+  async authorCandidates(a: { work?: string; position?: number; name?: string; limit?: number; topWorks?: number }) {
+    return this.#metered(async () => {
+      let r;
+      try {
+        r = await authorCandidates({ libraryDir: this.#ctx.config.libraryDir, openalex: this.#ctx.openalex, brain: this.#brain() }, a);
+      } catch (err) {
+        if (err instanceof CandidateError) throw new ToolError(err.message);
+        throw err;
+      }
+      const unavailable = this.#brain() ? undefined : this.#brainUnavailable();
+      return { ...r, ...(unavailable && !r.brainError ? { brainError: `Person thoughts weren't checked: ${unavailable}` } : {}) };
     });
   }
 

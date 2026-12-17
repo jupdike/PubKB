@@ -6,6 +6,7 @@ import path from 'node:path';
 import { ArxivClient } from './core/arxiv.ts';
 import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
+import { type AuthorCandidatesResult, authorCandidates } from './core/author-candidates.ts';
 import { BrainWriter, type SyncResult } from './core/brain.ts';
 import { type Config, ConfigError, loadConfig } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
@@ -45,6 +46,13 @@ Commands:
                     The human's word: add authors to a PKB- work (its key or
                     HAL ID), after the ones it has, and link their Person
                     thoughts to it. Never removes or reorders an author.
+  author-candidates [<work>] [--position <n>] [--name <name>] [--limit <n>]
+                    [--top-works <n>] [--json]
+                    Read-only: OpenAlex's candidates for a person, for the
+                    human to choose from: the author of the work OpenAlex
+                    lists without an author ID (--position when there are
+                    several), or anyone by --name. It never decides who the
+                    person is and writes nothing.
   abstract <work> [--text <t> | --file <path|->] [--replace] [--no-brain] [--json]
                     Set a work's abstract. Alone: arXiv's, when the work has
                     an arXiv ID (it replaces one clipped from the PDF), else
@@ -92,6 +100,8 @@ async function main(argv: string[]): Promise<number> {
       return reprintCommand(args);
     case 'authors':
       return authorsCommand(args);
+    case 'author-candidates':
+      return authorCandidatesCommand(args);
     case 'abstract':
       return abstractCommand(args);
     case 'init':
@@ -345,6 +355,92 @@ async function authorsCommand(args: string[]): Promise<number> {
     console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
   }
   return r.brain && 'error' in r.brain ? 1 : 0;
+}
+
+async function authorCandidatesCommand(args: string[]): Promise<number> {
+  let work: string | undefined;
+  let name: string | undefined;
+  let asJson = false;
+  const numbers: Partial<Record<'position' | 'limit' | 'topWorks', number>> = {};
+  const NUMBER_FLAGS: Record<string, 'position' | 'limit' | 'topWorks'> = { '--position': 'position', '--limit': 'limit', '--top-works': 'topWorks' };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') asJson = true;
+    else if (a === '--name') {
+      name = args[++i];
+      if (!name) {
+        console.error('--name needs a name.');
+        return 2;
+      }
+    } else if (a in NUMBER_FLAGS) {
+      const value = Number(args[++i]);
+      if (!Number.isInteger(value)) {
+        console.error(`${a} needs a whole number.`);
+        return 2;
+      }
+      numbers[NUMBER_FLAGS[a]!] = value;
+    } else if (a.startsWith('--')) {
+      console.error(`Unknown option: ${a}\n\n${USAGE}`);
+      return 2;
+    } else if (work === undefined) work = a;
+    else {
+      console.error('Name one work.');
+      return 2;
+    }
+  }
+  if (!work && !name) {
+    console.error(`Name a work, or give --name.\n\n${USAGE}`);
+    return 2;
+  }
+
+  const config = loadConfig();
+  const paths = libraryPaths(config.libraryDir);
+  const openalex = openAlexClient(config, paths.openalexCache);
+  const { thebrainApiUrl: url, thebrainApiKey: key } = config.secrets;
+  const brain = url && key ? { client: new TheBrainClient(url, key), brainId: config.brainId } : undefined;
+  let r: AuthorCandidatesResult;
+  try {
+    r = await authorCandidates({ libraryDir: config.libraryDir, openalex, brain }, { work, name, ...numbers });
+  } catch (err) {
+    console.error(isUnreachable(err) ? brainError(err) : (err as Error).message);
+    return 1;
+  }
+  if (!brain && !r.brainError) r.brainError = "Person thoughts weren't checked: THEBRAIN_API_URL and THEBRAIN_API_KEY must be set in .env";
+  if (asJson) console.log(JSON.stringify({ ...r, usage: { openalex: openalex.usage } }, null, 2));
+  else {
+    console.log(formatCandidates(r));
+    const spent = openalex.usage.spentUsd ? `, $${openalex.usage.spentUsd.toFixed(4)}` : '';
+    console.log(`\nOpenAlex: ${openalex.usage.apiCalls} calls${spent}, ${openalex.usage.cacheHits} from cache.`);
+  }
+  return 0;
+}
+
+function formatCandidates(r: AuthorCandidatesResult): string {
+  const lines: string[] = [];
+  if (r.work) {
+    lines.push(`${r.work.key ?? r.work.openalex ?? r.work.thoughtId ?? ''}  "${r.work.title ?? ''}"${r.work.year ? ` (${r.work.year})` : ''}`);
+    for (const a of r.work.authors) {
+      const who = [a.openalex, a.orcid].filter(Boolean).join(', ') || 'no OpenAlex author ID';
+      lines.push(`  ${a.position === r.searched.position ? '→' : ' '} ${a.position}. ${a.rawName ?? a.name} (${who})`);
+    }
+  }
+  lines.push(`Searched OpenAlex for "${r.searched.name}": ${r.candidates.length} of ${r.count} shown.`, '');
+  for (const [i, c] of r.candidates.entries()) {
+    lines.push(`${i + 1}. ${c.openalex}  ${c.name}${c.orcid ? `  ORCID ${c.orcid}` : ''}`);
+    if (c.alternativeNames?.length) lines.push(`   also: ${c.alternativeNames.join('; ')}`);
+    lines.push(`   ${c.worksCount ?? '?'} works${c.citedByCount !== undefined ? `, cited ${c.citedByCount} times` : ''}`);
+    if (c.institutions.length) lines.push(`   last known: ${c.institutions.map((x) => `${x.name ?? x.openalex}${x.country ? ` (${x.country})` : ''}`).join('; ')}`);
+    for (const w of c.topWorks ?? []) lines.push(`   top: ${w.openalex} ${w.title}${w.year ? ` (${w.year})` : ''}`);
+    if (c.onWork) lines.push(`   already author ${c.onWork} of this work`);
+    for (const s of c.sharedCoauthors ?? []) lines.push(`   with ${s.name} (${s.openalex}): ${s.works} joint work${s.works === 1 ? '' : 's'}, e.g. ${s.examples.map((w) => `${w.openalex} ${w.title}`).join('; ')}`);
+    if (c.sharedCoauthors && !c.sharedCoauthors.length) lines.push("   no joint works with the work's co-authors");
+    if (c.persons) lines.push(c.persons.length ? `   brain: ${c.persons.map((p) => `${p.name ?? '?'} ${p.thoughtId} (by ${p.by.join(' and ')})`).join('; ')}` : '   brain: no Person thought');
+    if (c.library.length) lines.push(`   library: ${c.library.join(', ')}`);
+  }
+  for (const w of r.warnings ?? []) lines.push(`warning: ${w}`);
+  if (r.brainError) lines.push(`brain: ${r.brainError}`);
+  lines.push('', r.note);
+  return lines.join('\n');
 }
 
 async function abstractCommand(args: string[]): Promise<number> {

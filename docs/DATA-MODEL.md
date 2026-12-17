@@ -85,7 +85,7 @@ can ask to refresh. Requests never contain the API key, which goes in a header.
 |---|---|
 | `works/W….json`, `authors/A….json`, `sources/S….json` | One entity as the API returned it, with the request and when it was fetched |
 | `ids/<kind>/<id>.json` | Which entity a DOI, arXiv ID, ORCID or merged OpenAlex ID names. A work's own DOI, its locations' DOIs and its arXiv ID are all indexed, so looking up a work by W-id also answers later lookups by any of those. |
-| `queries/<hash>.json` | Title searches, keyed by request (path and query) |
+| `queries/<hash>.json` | List and search responses (title and author searches, filters), keyed by request (path and query). An author search also caches each author under `authors/` |
 
 A list result whose author list was cut short (`is_authors_truncated`) never
 replaces a full record.
@@ -659,6 +659,19 @@ the Person's block, and the `Verified` tag. It refuses, changing nothing, when
 the thought already carries a different ORCID, when another thought carries
 this one (rule 7: the human merges people), or when OpenAlex lists a different
 ORCID for one of the person's author IDs.
+
+**Finding a person.** OpenAlex sometimes lists an author with `author.id`
+null, only a name (first case: Xavier Leroy on W2168254994), so ingest has no
+ID to make a Person from. `pubkb author-candidates <work> [--position <n>]`
+(MCP: `pubkb_author_candidates`), or `--name` alone, lists OpenAlex's
+candidates for that author: an author search by the name the work prints
+(`raw_author_name`), with what helps the human choose: ORCID, works count,
+last known institutions, top works, the work's identified co-authors each has
+written with, and the Person thoughts (by OpenAlex author URL or ORCID URL)
+and library works already carrying each. It's read-only and decides nothing:
+the human picks by author ID or ORCID. Then `pubkb_add_authors` for a `PKB-`
+work, or `pubkb_verify_person` for an ORCID. An OpenAlex-keyed work has no
+tool to add an author yet (PLAN.md, open decisions).
 
 ## Status lifecycle
 

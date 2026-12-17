@@ -80,7 +80,39 @@ const W900 = work('W900', 'Edges we never drew.', {
   authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: null }, institutions: [] }],
   referenced_works: ['https://openalex.org/W200', 'https://openalex.org/W100'],
 });
-const WORKS = new Map([W300, W500, W600, W700, W800, W900].map((w) => [w.id.slice(w.id.lastIndexOf('/') + 1), w]));
+/**
+ * As OpenAlex has W2168254994: one author identified (here Ada, A1), the other only by name (author.id
+ * null). W951 has two such authors.
+ */
+const LEROY_ORCID = '0000-0002-8971-9171';
+const W950 = work('W950', 'A Compiled Implementation of Strong Reduction', {
+  publication_year: 2002,
+  authorships: [
+    { author: { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: null }, institutions: [] },
+    { author: { id: null, display_name: 'Xavier Leroy' }, raw_author_name: 'X. Leroy', institutions: [] },
+  ],
+});
+const W951 = work('W951', 'Two Unknown Authors', {
+  authorships: [
+    { author: { id: null, display_name: 'X. Leroy' }, raw_author_name: 'X. Leroy', institutions: [] },
+    { author: { id: null, display_name: 'G. Unknown' }, raw_author_name: 'G. Unknown', institutions: [] },
+  ],
+});
+const byAuthors = (id: string, title: string, ids: string[], extra: Partial<Work> = {}) =>
+  work(id, title, { authorships: ids.map((a) => ({ author: { id: `https://openalex.org/${a}`, display_name: a }, institutions: [] })), ...extra });
+/** Works of the two Xavier Leroys: one has written with Ada (W962), the other hasn't. */
+const W960 = byAuthors('W960', 'Formal Verification of a Realistic Compiler', ['A20'], { publication_year: 2009, cited_by_count: 900 });
+const W961 = byAuthors('W961', 'Soil Moisture in Wheat Fields', ['A21'], { publication_year: 2015, cited_by_count: 12 });
+const W962 = byAuthors('W962', 'Strong Reduction, Revisited', ['A1', 'A20'], { publication_year: 2004 });
+const LEROYS = [
+  {
+    id: 'https://openalex.org/A20', display_name: 'Xavier Leroy', display_name_alternatives: ['Xavier Leroy', 'X. Leroy'],
+    orcid: `https://orcid.org/${LEROY_ORCID}`, works_count: 310, cited_by_count: 15000,
+    last_known_institutions: [{ id: 'https://openalex.org/I1', display_name: 'Collège de France', ror: 'https://ror.org/04ex24z53', country_code: 'FR' }],
+  },
+  { id: 'https://openalex.org/A21', display_name: 'Xavier Leroy', orcid: null, works_count: 8, cited_by_count: 40, last_known_institutions: [] },
+];
+const WORKS = new Map([W300, W500, W600, W700, W800, W900, W950, W951].map((w) => [w.id.slice(w.id.lastIndexOf('/') + 1), w]));
 const AUTHORS: Record<string, { id: string; display_name: string; orcid: string | null }> = {
   A1: { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: `https://orcid.org/${ADA_ORCID}` },
   A2: { id: 'https://openalex.org/A2', display_name: 'Alan Turing', orcid: null },
@@ -105,8 +137,19 @@ function openalexRoute(url: URL): Response {
     const a = Object.values(AUTHORS).find((x) => x.orcid === `https://orcid.org/${m![1]}`);
     return a ? json(200, a) : json(404, {});
   }
+  if (p === '/authors') {
+    const q = url.searchParams.get('search');
+    if (q === 'x leroy' || q === 'xavier leroy') return cost('0.001', { meta: { count: 2 }, results: LEROYS });
+    if (q === 'ada lovelace') return cost('0.001', { meta: { count: 1 }, results: [{ ...AUTHORS.A1, works_count: 5, last_known_institutions: [] }] });
+    if (q) return cost('0.001', { meta: { count: 0 }, results: [] });
+  }
   if (p === '/works') {
     const filter = url.searchParams.get('filter') ?? '';
+    if (filter.startsWith('author.id:')) {
+      const per = Number(url.searchParams.get('per_page'));
+      const pool = filter === 'author.id:A20|A21,authorships.author.id:A1' ? [W962] : filter === 'author.id:A20' ? [W960, W962] : filter === 'author.id:A21' ? [W961] : [];
+      return cost('0.0001', { meta: { count: pool.length }, results: pool.slice(0, per) });
+    }
     if (filter.startsWith('ids.openalex:')) {
       return cost('0.0001', { meta: { count: 1 }, results: filter.slice(13).split('|').flatMap((id) => (WORKS.get(id) ? [WORKS.get(id)] : [])) });
     }
@@ -203,12 +246,12 @@ async function harness() {
 
 // ---- Tests ----------------------------------------------------------------------
 
-test('tools/list: the sixteen tools, read-only ones marked, schemas with required arguments', async () => {
+test('tools/list: the seventeen tools, read-only ones marked, schemas with required arguments', async () => {
   const h = await harness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [
-      'pubkb_add', 'pubkb_add_authors', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
+      'pubkb_add', 'pubkb_add_authors', 'pubkb_author_candidates', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
       'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_reprint', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
       'pubkb_set_abstract', 'pubkb_verify_person',
     ]);
@@ -224,6 +267,8 @@ test('tools/list: the sixteen tools, read-only ones marked, schemas with require
     assert.match((await h.call('pubkb_get', { work: 'W200', extra: 1 })).error, /unknown argument extra/);
     assert.match((await h.call('pubkb_find', { query: 5 })).error, /query must be a string/);
     assert.equal(byName.get('pubkb_frontier')!.annotations?.readOnlyHint, true);
+    assert.equal(byName.get('pubkb_author_candidates')!.annotations?.readOnlyHint, true);
+    assert.match(byName.get('pubkb_author_candidates')!.description!, /CANDIDATES ONLY/);
     assert.equal(byName.get('pubkb_expand_references')!.annotations?.readOnlyHint, false);
     assert.deepEqual(byName.get('pubkb_expand_cited_by')!.inputSchema.required, ['work', 'limit']);
     assert.match((await h.call('pubkb_expand_references', { work: 'W200', write: 'yes' })).error, /write must be true or false/);
@@ -749,7 +794,7 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
     for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
     const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
-    assert.equal(list.result.tools.length, 16);
+    assert.equal(list.result.tools.length, 17);
     const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
     assert.deepEqual(found.matches, []);
     assert.match(stderr, /pubkb mcp: serving the library/);
@@ -852,6 +897,87 @@ test('pubkb_ingest new with authors, then pubkb_add_authors: Person thoughts lin
 
     assert.match((await h.call('pubkb_add_authors', { work: 'W200', authors: ['A3'] })).error, /its authors come from OpenAlex/);
     assert.match((await h.call('pubkb_add_authors', { work: x.key, authors: 'A3' })).error, /authors must be a list of strings/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_author_candidates: OpenAlex candidates for an unidentified author, with evidence; decides nothing, writes nothing', async () => {
+  const h = await harness();
+  try {
+    const metaBefore = JSON.stringify([await readMeta(h.lib, 'W100'), await readMeta(h.lib, 'W200')]);
+    const thoughtsBefore = h.brain.thoughts.size;
+
+    // W950 is in neither the library nor the brain: its OpenAlex record names the authors. Author 2 has no ID.
+    const r = await h.call('pubkb_author_candidates', { work: 'W950' });
+    assert.equal(r.work.openalex, 'W950');
+    assert.deepEqual(r.work.authors.map((a: any) => [a.position, a.openalex ?? null]), [[1, 'A1'], [2, null]]);
+    assert.deepEqual(r.searched, { name: 'X. Leroy', position: 2 });
+    assert.equal(r.count, 2);
+    assert.match(r.note, /Candidates only/);
+    const [a20, a21] = r.candidates;
+    assert.equal(a20.openalex, 'A20');
+    assert.equal(a20.orcid, LEROY_ORCID);
+    assert.equal(a20.worksCount, 310);
+    assert.deepEqual(a20.institutions, [{ openalex: 'I1', name: 'Collège de France', ror: '04ex24z53', country: 'FR' }]);
+    assert.deepEqual(a20.alternativeNames, ['X. Leroy']);
+    assert.deepEqual(a20.topWorks.map((w: any) => w.openalex), ['W960', 'W962']);
+    // Shared co-authors: A20 has written with Ada (A1), the work's identified author; A21 hasn't.
+    assert.deepEqual(a20.sharedCoauthors, [{ openalex: 'A1', name: 'Ada Lovelace', works: 1, examples: [{ openalex: 'W962', title: 'Strong Reduction, Revisited', year: 2004 }] }]);
+    assert.deepEqual(a21.sharedCoauthors, []);
+    assert.equal(a21.orcid, undefined);
+    // No Person carries either one yet, and no library work lists them.
+    assert.deepEqual(a20.persons, []);
+    assert.deepEqual(a21.persons, []);
+    assert.deepEqual(a20.library, []);
+    // One search ($0.001), two top-works filters and one shared filter ($0.0001 each). Reads only.
+    assert.equal(r.usage.openalex.spentUsd, 0.0013);
+    assert.equal(r.usage.thebrain.writes, 0);
+    const searches = h.openalexFetch.calls.filter((c) => new URL(c.url).pathname === '/authors');
+    assert.equal(searches.length, 1);
+    assert.equal(new URL(searches[0]!.url).searchParams.get('search'), 'x leroy');
+
+    // Again: all from the cache.
+    const again = await h.call('pubkb_author_candidates', { work: 'W950' });
+    assert.equal(again.usage.openalex.apiCalls, 0);
+    assert.equal(again.usage.openalex.spentUsd, 0);
+    assert.deepEqual(again.candidates, r.candidates);
+    // The search cached each author: a later lookup by A-id (pubkb_add_authors, say) is free.
+    const calls = h.openalexFetch.calls.length;
+    assert.equal((await new OpenAlexClient({ apiKey: 'k', cacheDir: h.paths.openalexCache, fetch: h.openalexFetch }).getAuthor(LEROY_ORCID))?.id, 'https://openalex.org/A20');
+    assert.equal(h.openalexFetch.calls.length, calls);
+
+    // A Person already in the brain is reported, by author ID and ORCID; so are the library works listing it.
+    const ada = await h.call('pubkb_author_candidates', { name: 'Ada Lovelace', topWorks: 0 });
+    assert.equal(ada.work, undefined);
+    const person = h.brain.ofType('Person').find((p) => p.name === 'Ada Lovelace')!;
+    assert.deepEqual(ada.candidates[0].persons, [{ thoughtId: person.id, name: 'Ada Lovelace', by: ['openalex', 'orcid'] }]);
+    assert.deepEqual(ada.candidates[0].library.sort(), ['W100', 'W200']);
+    assert.equal(ada.candidates[0].topWorks, undefined);
+    assert.equal(ada.usage.openalex.spentUsd, 0.001);
+    // With the work, a candidate the work already lists says where.
+    assert.equal((await h.call('pubkb_author_candidates', { work: 'W950', position: 1, name: 'Ada Lovelace', topWorks: 0 })).candidates[0].onWork, 1);
+
+    // A library work's authors come from its meta file when OpenAlex has no record. Author 2 is identified: a warning.
+    const turing = await h.call('pubkb_author_candidates', { work: 'W100', position: 2 });
+    assert.equal(turing.work.key, 'W100');
+    assert.deepEqual(turing.searched, { name: 'Alan Turing', position: 2 });
+    assert.match(turing.warnings[0], /already names author 2 of the work: A2/);
+    assert.deepEqual(turing.candidates, []);
+    assert.match(turing.note, /no author named like/);
+
+    // Calls that can't be answered.
+    assert.match((await h.call('pubkb_author_candidates', {})).error, /Give a work .* or a name/);
+    assert.match((await h.call('pubkb_author_candidates', { name: 'X', position: 2 })).error, /position goes with work/);
+    assert.match((await h.call('pubkb_author_candidates', { work: 'W100' })).error, /Every author of W100 has an OpenAlex author ID/);
+    assert.match((await h.call('pubkb_author_candidates', { work: 'W100', position: 3 })).error, /W100 has 2 authors: 1\. Ada Lovelace \(A1\); 2\. Alan Turing \(A2\)\. position must be from 1 to 2/);
+    assert.match((await h.call('pubkb_author_candidates', { work: 'W951' })).error, /2 authors without an OpenAlex author ID: 1\. X\. Leroy; 2\. G\. Unknown\. Give position/);
+    assert.match((await h.call('pubkb_author_candidates', { work: 'W999', name: 'X' })).error, /OpenAlex doesn't know it either/);
+    assert.match((await h.call('pubkb_author_candidates', { name: 'X', limit: 26 })).error, /limit must be at most 25/);
+
+    // Nothing was written.
+    assert.equal(JSON.stringify([await readMeta(h.lib, 'W100'), await readMeta(h.lib, 'W200')]), metaBefore);
+    assert.equal(h.brain.thoughts.size, thoughtsBefore);
   } finally {
     await h.cleanup();
   }

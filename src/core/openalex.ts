@@ -1,5 +1,6 @@
-// OpenAlex client: lookups by ID, batched fetches, title search, the published
-// version of a preprint, an on-disk cache and rate limiting.
+// OpenAlex client: lookups by ID, batched fetches, title and author searches,
+// filtered work lists, the published version of a preprint, an on-disk cache
+// and rate limiting.
 //
 // API facts (https://help.openalex.org/, checked December 2026):
 // - The key goes in the Authorization header (OpenAlex also accepts
@@ -92,8 +93,12 @@ export interface Author {
   id: string;
   orcid?: string | null;
   display_name?: string | null;
+  display_name_alternatives?: string[] | null;
   ids?: { openalex?: string; orcid?: string };
-  last_known_institutions?: { id: string; display_name?: string; ror?: string | null }[];
+  works_count?: number;
+  cited_by_count?: number;
+  /** The institutions of the author's most recent year that names any. */
+  last_known_institutions?: { id: string; display_name?: string; ror?: string | null; country_code?: string | null }[] | null;
 }
 
 export interface Source extends DehydratedSource {
@@ -453,6 +458,56 @@ export class OpenAlexClient {
     return this.#lookup<Author>('authors', `/authors/orcid:${orcid}`, 'orcid', orcid);
   }
 
+  /**
+   * Authors whose name matches, as OpenAlex ranks them: a search ($0.001), over
+   * display_name and display_name_alternatives, whose relevance is weighted by
+   * citations, so a much-cited namesake can come first. Candidates only: a name
+   * never identifies a person (CLAUDE.md, rules 6 and 7). The answer is cached
+   * by request, and each author as an entity, so a later lookup by A-id is free.
+   */
+  async searchAuthorsByName(name: string, opts: LookupOptions & { limit?: number } = {}): Promise<{ count: number; authors: Author[] }> {
+    const q = normalizeTitle(name);
+    if (!q) return { count: 0, authors: [] };
+    const params = { search: q, per_page: String(opts.limit ?? 10) };
+    const request = requestKey('/authors', params);
+    let body = opts.refresh ? undefined : await this.cache.readQuery<ListResponse<Author>>(request);
+    if (body) this.#hit(body);
+    else {
+      const res = await this.#get<ListResponse<Author>>('/authors', params);
+      body = res?.body ?? { results: [] };
+      if (res) {
+        await this.cache.writeQuery(res.request, res.body);
+        for (const a of res.body.results) await this.#storeAuthor(a, res.request);
+      }
+    }
+    return { count: body.meta?.count ?? body.results.length, authors: body.results };
+  }
+
+  /**
+   * Works matching every filter (OpenAlex ANDs them; `|` ORs values within one,
+   * up to 100): one filter call ($0.0001), cached by request. `count` is
+   * OpenAlex's total, which may be more than were returned.
+   */
+  async filterWorks(filters: string[], opts: LookupOptions & { perPage: number; sort?: string }): Promise<{ count: number; works: Work[] }> {
+    if (!Number.isInteger(opts.perPage) || opts.perPage < 1 || opts.perPage > MAX_PER_PAGE) {
+      throw new Error(`perPage must be an integer from 1 to ${MAX_PER_PAGE}.`);
+    }
+    const params: Record<string, string> = { filter: filters.join(','), per_page: String(opts.perPage) };
+    if (opts.sort) params.sort = opts.sort;
+    const request = requestKey('/works', params);
+    let body = opts.refresh ? undefined : await this.cache.readQuery<ListResponse<Work>>(request);
+    if (body) this.#hit(body);
+    else {
+      const res = await this.#get<ListResponse<Work>>('/works', params);
+      body = res?.body ?? { results: [] };
+      if (res) {
+        await this.cache.writeQuery(res.request, res.body);
+        for (const work of res.body.results) await this.#storeWork(work, res.request);
+      }
+    }
+    return { count: body.meta?.count ?? body.results.length, works: body.results };
+  }
+
   /** A source (journal, conference, repository) by OpenAlex source ID (S…). */
   async getSource(ref: string, opts: LookupOptions = {}): Promise<Source | undefined> {
     const s = normalizeOpenAlexId(ref, 'S');
@@ -495,6 +550,14 @@ export class OpenAlexClient {
       if (orcid) await this.cache.writeId('orcid', orcid, id, false);
     }
     return res.body;
+  }
+
+  /** Caches an author from a list response (lists return whole author objects) and indexes its ORCID. */
+  async #storeAuthor(author: Author, request: string): Promise<void> {
+    const id = shortId(author.id);
+    await this.cache.writeEntity('authors', id, request, author);
+    const orcid = normalizeOrcid(author.orcid ?? '');
+    if (orcid) await this.cache.writeId('orcid', orcid, id, false);
   }
 
   /** Caches a work and indexes its DOIs and arXiv ID, so later lookups by them need no call. */

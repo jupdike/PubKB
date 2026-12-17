@@ -188,6 +188,23 @@ Each phase ends with something that works on its own.
       clipping only with `replace`. The clipper itself is unchanged: a heading-less
       block is too easy to misjudge (DATA-MODEL.md, "Abstracts after ingest").
 
+- [x] **Author candidates: read-only, for the human to choose.** OpenAlex
+      can list an author with `author.id` null (first case: Xavier Leroy on
+      W2168254994, Grégoire & Leroy, ICFP 2002), so ingest can't link them,
+      and an agent had no way to offer the human candidates. `pubkb
+      author-candidates` / `pubkb_author_candidates` takes a work and an author
+      position (or a name), searches OpenAlex's authors by the printed name
+      (`raw_author_name`; a search, $0.001), and shows for each candidate its
+      ORCID, works count, last known institutions, top works ($0.0001 each),
+      the work's co-authors it has written with (one filter, $0.0001), and the
+      Person thoughts and library works already carrying its author ID or
+      ORCID. All cached. It writes nothing and decides nothing: a name never
+      identifies a person, and OpenAlex's relevance favors much-cited
+      namesakes. First run on the Leroy case: OpenAlex has the human's ORCID
+      (0000-0002-8971-9171) on two author records, one of them mixed with a
+      Lille physician's papers, while the ML papers sit on a third record
+      with no ORCID. That's exactly why the human has to choose.
+
 ## Open decisions
 
 - [ ] **Translations.** First case: W1953389930, a Russian translation (on
@@ -212,3 +229,23 @@ Each phase ends with something that works on its own.
       - Open: does a translation of one chapter link to the book, or to a
         Publication for the chapter? OpenAlex has chapter records for some
         Springer books.
+- [ ] **Adding an author to an OpenAlex-keyed work, on the human's word.**
+      `pubkb_add_authors` refuses those works, since their authors come from
+      OpenAlex. But OpenAlex can leave an author unidentified (Xavier Leroy on
+      W2168254994), and the human then links the Person by hand. Proposed: a
+      tool (or `pubkb_add_authors` with a `position`) that names the author at
+      a position whose `author.id` is null, by OpenAlex author ID or ORCID,
+      typically chosen from `pubkb_author_candidates`. Open: where the meta
+      file records it so a re-sync from OpenAlex keeps it (an
+      `authorOverrides` by position, say), and what happens when OpenAlex
+      later identifies the author itself, the same person or another.
+- [ ] **Sync puts back links the human removed.** Sync makes every link
+      the meta file implies that's missing, so a link the human deleted on
+      purpose comes back: an `Affiliated` link from CRIStAL Lille to
+      W2168254994 was removed by hand, and the next sync of that work would
+      add it again. Options: record removals in the meta file (a
+      `suppressedLinks` list, set by a command on the human's word), or have
+      sync make a link only once (remember in the meta file which links it
+      has made, and never remake one the brain no longer has). The second
+      needs no new command, but it also means a link lost by accident stays
+      lost.

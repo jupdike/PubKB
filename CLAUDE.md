@@ -40,6 +40,10 @@ All of these share `src/core/`.
   `--author` for each author (OpenAlex author ID or ORCID).
 - `pubkb authors <work> --author <ref>…` — adds authors to a `PKB-` work, on
   the human's word, after the ones it has.
+- `pubkb author-candidates [<work>] [--position <n>] [--name <name>]` —
+  read-only: OpenAlex's candidates for an author the work lists without an ID
+  (or for a name), for the human to choose from (DATA-MODEL.md, "Finding a
+  person").
 - `pubkb sync [key…]` — writes works from the library to the brain.
 - `pubkb links [--check]` — gives every untyped link between pubkb's thoughts
   its link type (DATA-MODEL.md, "Links").
@@ -113,6 +117,7 @@ All of these share `src/core/`.
 | "Add `<path to PDF>`" / "ingest the inbox" | `pubkb_ingest` |
 | "X isn't in OpenAlex" / "file it as a new work" (a tech report, a thesis) | `pubkb_ingest` with `new: true`, the year from the human, and its HAL ID and `version` if given. Only on the human's word |
 | "X (a `PKB-` work) is by Y" | `pubkb_add_authors` with Y's OpenAlex author ID or ORCID. Never a name: if you only have the name, find the ID (another record of the work, the Person thought in the brain) and say where it came from |
+| "Who is author N of X?" / OpenAlex has no ID for an author | `pubkb_author_candidates`, then show the candidates to the human. Never pick one yourself |
 | "X and Y are the same work" | `pubkb_link_same_work`; if refused over a Cites link, `replaceCites: true` (the human's word is what allows it) |
 | "X is a reprint of Y" | `pubkb_mark_reprint` (already filed) or `pubkb_ingest` with `reprintOf` (a new PDF). Only on the human's word: OpenAlex doesn't link reprints to originals |
 | "Add `<DOI \| arXiv ID \| title>`" (no PDF) | `pubkb_add`: resolve it, create a Resolved stub, and report where open-access copies are |
