@@ -38,6 +38,7 @@ export interface Config {
   publicAbstracts: PublicAbstractPolicy;
   textExtraction: string;
   brainId: string;
+  brainIdFrom: 'PUBKB_BRAIN_ID' | typeof BRAIN_FILE;
   envFileFound: boolean;
   secrets: Secrets;
 }
@@ -81,13 +82,6 @@ export function loadConfig(opts: LoadOptions = {}): Config {
     );
   }
 
-  const brainPath = path.join(repoRoot, BRAIN_FILE);
-  if (!existsSync(brainPath)) throw new ConfigError(`${BRAIN_FILE} is missing.`);
-  const brainId = readFileSync(brainPath, 'utf8').trim();
-  if (!GUID.test(brainId)) {
-    throw new ConfigError(`${BRAIN_FILE} must hold one Brain ID (a GUID), alone on one line.`);
-  }
-
   const envPath = path.join(repoRoot, ENV_FILE);
   const envFileFound = existsSync(envPath);
   const fileEnv = envFileFound ? parseEnv(readFileSync(envPath, 'utf8')) : {};
@@ -95,6 +89,21 @@ export function loadConfig(opts: LoadOptions = {}): Config {
     const value = (processEnv[name] ?? fileEnv[name])?.trim();
     return value ? value : undefined;
   };
+
+  // PUBKB_BRAIN_ID overrides pubkb-brain.txt: a scratch brain, for trying writes end to end.
+  const envBrainId = env('PUBKB_BRAIN_ID');
+  let brainId: string;
+  if (envBrainId) {
+    if (!GUID.test(envBrainId)) throw new ConfigError('PUBKB_BRAIN_ID must be a Brain ID (a GUID).');
+    brainId = envBrainId.toLowerCase();
+  } else {
+    const brainPath = path.join(repoRoot, BRAIN_FILE);
+    if (!existsSync(brainPath)) throw new ConfigError(`${BRAIN_FILE} is missing.`);
+    brainId = readFileSync(brainPath, 'utf8').trim();
+    if (!GUID.test(brainId)) {
+      throw new ConfigError(`${BRAIN_FILE} must hold one Brain ID (a GUID), alone on one line.`);
+    }
+  }
 
   const envLibraryDir = env('PUBKB_LIBRARY_DIR');
   const configLibraryDir = json.libraryDir;
@@ -111,6 +120,7 @@ export function loadConfig(opts: LoadOptions = {}): Config {
     publicAbstracts: publicAbstracts as PublicAbstractPolicy,
     textExtraction,
     brainId,
+    brainIdFrom: envBrainId ? 'PUBKB_BRAIN_ID' : BRAIN_FILE,
     envFileFound,
     secrets: {
       openalexApiKey: env('OPENALEX_API_KEY'),

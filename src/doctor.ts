@@ -110,7 +110,7 @@ export function checkNode(version: string): Check {
 }
 
 function describeConfig(c: Config): string {
-  return `port ${c.port}, brain ${c.brainId}, publicAbstracts ${c.publicAbstracts}, text ${c.textExtraction}`;
+  return `port ${c.port}, brain ${c.brainId}${c.brainIdFrom === 'PUBKB_BRAIN_ID' ? ' (from PUBKB_BRAIN_ID)' : ''}, publicAbstracts ${c.publicAbstracts}, text ${c.textExtraction}`;
 }
 
 export async function checkLibrary(config: Config): Promise<Check[]> {
@@ -230,7 +230,7 @@ export async function checkTheBrain(config: Config, fetchFn: FetchFn): Promise<C
     return [
       fail(
         'TheBrain',
-        `the key works, but brain ${config.brainId} isn't among the ${brains.length} brains it can open. Check pubkb-brain.txt.`,
+        `the key works, but brain ${config.brainId} isn't among the ${brains.length} brains it can open. Check ${config.brainIdFrom}.`,
       ),
     ];
   } catch (err) {

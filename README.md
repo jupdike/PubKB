@@ -78,7 +78,7 @@ PubKB/
 |---|---|---|
 | `pubkb-brain.txt` | yes | The Brain ID (GUID) of the brain, alone on one line. |
 | `pubkb.config.json` | yes | `port`, default `libraryDir`, abstract policy. |
-| `.env` | **no** | `OPENALEX_API_KEY`, `THEBRAIN_API_KEY`, `THEBRAIN_API_URL`, optional `PUBKB_LIBRARY_DIR`. |
+| `.env` | **no** | `OPENALEX_API_KEY`, `THEBRAIN_API_KEY`, `THEBRAIN_API_URL`, optional `PUBKB_LIBRARY_DIR`. `PUBKB_BRAIN_ID` (better set in the shell, for one run) overrides `pubkb-brain.txt`: with `PUBKB_LIBRARY_DIR`, it points pubkb at a scratch brain and a scratch library for trying writes. |
 
 **The port is part of every local URL stored in the brain.** Choose it once,
 before the first ingest, and never change it afterwards. Code always builds

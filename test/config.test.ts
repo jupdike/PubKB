@@ -13,6 +13,7 @@ test('loads the config, brain ID and .env', async () => {
     assert.equal(c.brainId, BRAIN_ID);
     assert.equal(c.libraryDir, path.join(repo.root, 'library'));
     assert.equal(c.libraryDirFrom, 'pubkb.config.json');
+    assert.equal(c.brainIdFrom, 'pubkb-brain.txt');
     assert.equal(c.publicAbstracts, 'none');
     assert.equal(c.envFileFound, true);
     assert.deepEqual(c.secrets, { openalexApiKey: 'abc', thebrainApiKey: 'def', thebrainApiUrl: 'http://localhost:1/api/' });
@@ -28,6 +29,20 @@ test('process environment wins over .env, and PUBKB_LIBRARY_DIR wins over librar
     assert.equal(c.secrets.openalexApiKey, 'from-env');
     assert.equal(c.libraryDir, path.join(homedir(), 'lib'));
     assert.equal(c.libraryDirFrom, 'PUBKB_LIBRARY_DIR');
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+test('PUBKB_BRAIN_ID wins over pubkb-brain.txt, and must be a GUID', async () => {
+  const repo = await makeRepo({ env: 'PUBKB_BRAIN_ID=11111111-2222-3333-4444-555555555555\n' });
+  try {
+    const c = loadConfig({ repoRoot: repo.root, processEnv: {} });
+    assert.deepEqual([c.brainId, c.brainIdFrom], ['11111111-2222-3333-4444-555555555555', 'PUBKB_BRAIN_ID']);
+    // Blank in the process environment counts as unset, as for every setting: pubkb-brain.txt.
+    const blank = loadConfig({ repoRoot: repo.root, processEnv: { PUBKB_BRAIN_ID: ' ' } });
+    assert.deepEqual([blank.brainId, blank.brainIdFrom], [BRAIN_ID, 'pubkb-brain.txt']);
+    assert.throws(() => loadConfig({ repoRoot: repo.root, processEnv: { PUBKB_BRAIN_ID: 'scratch' } }), /PUBKB_BRAIN_ID must be a Brain ID/);
   } finally {
     await repo.cleanup();
   }
