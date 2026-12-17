@@ -56,6 +56,22 @@ test('findIdentifiers prefers the arXiv stamp, then metadata, then page 1, and i
   assert.equal(ids[0]!.kind === 'arxiv' && ids[0]!.version, 2);
 });
 
+test("findIdentifiers marks arXiv's dated margin stamp, alone on its line, and nothing like it", () => {
+  const stamp = (text: string) => findIdentifiers([{ page: 1, text }]).find((c) => c.from === 'arXiv stamp on page 1');
+  const margin = (text: string) => {
+    const c = stamp(text);
+    return c?.kind === 'arxiv' && c.marginStamp === true;
+  };
+  // As pdftotext -layout prints the rotated stamp: indented, alone on its line.
+  assert.equal(margin('Модели вычислений\n\n         arXiv:1304.1309v2 [cs.LO] 5 Apr 2013\nАннотация'), true);
+  assert.equal(margin('arXiv:hep-th/9711200v2 [hep-th] 18 Nov 1997'), true);
+  // A stamp-like reference counts as a stamp candidate, but not as the margin stamp.
+  assert.ok(stamp('[3] B. Other, arXiv:1304.1309 [cs.LO], 2013.'));
+  assert.equal(margin('[3] B. Other, arXiv:1304.1309 [cs.LO], 2013.'), false);
+  assert.equal(margin('arXiv:1304.1309 [cs.LO]'), false, 'undated');
+  assert.equal(margin('see arXiv:1304.1309v2 [cs.LO] 5 Apr 2013'), false, 'not alone on its line');
+});
+
 test('an arXiv DOI counts as an arXiv ID', () => {
   const ids = findIdentifiers([{ page: 1, text: 'https://doi.org/10.48550/arXiv.2101.00001' }]);
   assert.deepEqual(ids, [{ kind: 'arxiv', id: '2101.00001', from: 'DOI on page 1' }]);

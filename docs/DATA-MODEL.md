@@ -210,7 +210,13 @@ and tries them in this order:
 
 Each is looked up in OpenAlex, which is free. The first one whose work's title
 is printed on page 1 wins. For an arXiv stamp, arXiv's own title also counts,
-because a published title can differ from the preprint's. If none of them
+because a published title can differ from the preprint's. arXiv's margin stamp
+in its own form (alone on its line, with the category and the date:
+`arXiv:1304.1309v2 [cs.LO] 5 Apr 2013`) needs no title at all: arXiv prints it
+only on the paper it belongs to, so it identifies a translation, or a title in
+another script, that no record's title matches. The meta file's
+`discrepancies` says so. A stamp-like reference (`arXiv:1304.1309 [cs.LO],
+2013.`) still has to match the title. If none of them
 matches, ingest runs one title search ($0.001). It searches for the PDF's Title
 field, or else the first title-like line of page 1 (with any following lines
 that start in lower case, for a title broken across lines), and accepts the

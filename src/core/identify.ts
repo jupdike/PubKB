@@ -6,7 +6,9 @@
 // DOIs and arXiv IDs in the reference list belong to other works, so the
 // search stops at the references heading and prefers page 1, where a paper
 // prints its own identifiers (arXiv's margin stamp, a journal's DOI line).
-// Every match is then checked against the title printed on page 1.
+// Every match is then checked against the title printed on page 1, except
+// arXiv's dated margin stamp, which arXiv prints only on the paper it belongs
+// to (it carries a translation whose title is in another language, say).
 
 import { normalizeArxiv, normalizeDoi, normalizeTitle } from './ids.ts';
 import type { PdfInfo } from './pdftotext.ts';
@@ -19,7 +21,16 @@ export type IdSource =
   | 'DOI on page 2'
   | 'arXiv ID on page 2';
 
-export type IdCandidate = ({ kind: 'arxiv'; id: string; version?: number } | { kind: 'doi'; doi: string }) & { from: IdSource };
+export type IdCandidate = (
+  | {
+      kind: 'arxiv';
+      id: string;
+      version?: number;
+      /** Found as arXiv's own margin stamp: alone on its line and dated, as arXiv prints it. */
+      marginStamp?: boolean;
+    }
+  | { kind: 'doi'; doi: string }
+) & { from: IdSource };
 
 /** Pages of pdftotext output, which separates them with form feeds. */
 export function splitPages(text: string): string[] {
@@ -41,6 +52,10 @@ const ARXIV_ID = String.raw`(\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Z]{2})?\/\
 const ARXIV_STAMP = new RegExp(String.raw`arXiv:\s*${ARXIV_ID}\s*\[[^\]\n]{2,20}\]`, 'g');
 // A line that is nothing but the stamp, as pdftotext -layout prints the rotated margin text.
 const STAMP_LINE = new RegExp(String.raw`^\s*arXiv:\s*${ARXIV_ID}\s*\[[^\]\n]{2,20}\][\s\w]{0,20}$`);
+// arXiv's margin stamp exactly as arXiv prints it: alone on its line, with the category and the date.
+// A reference to a paper ("arXiv:1706.03762 [cs.CL], 2017.") isn't dated this way.
+const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';
+const MARGIN_STAMP = new RegExp(String.raw`^[ \t]*arXiv:\s*${ARXIV_ID}\s*\[[^\]\n]{2,20}\][ \t]+\d{1,2}[ \t]+${MONTH}[ \t]+\d{4}[ \t]*$`, 'gm');
 const ARXIV_MENTION = new RegExp(String.raw`arXiv:\s*${ARXIV_ID}\b`, 'gi');
 const DOI = /\b10\.\d{4,9}\/[^\s"'<>]+/g;
 
@@ -95,7 +110,10 @@ export function findIdentifiers(pages: { page: number; text: string }[], meta?: 
   };
   const text = (n: number) => pages.filter((p) => p.page === n).map((p) => beforeReferences(p.text)).join('\n');
 
-  for (const a of arxivIn(text(1), ARXIV_STAMP)) add({ kind: 'arxiv', ...a, from: 'arXiv stamp on page 1' });
+  const margin = new Set(arxivIn(text(1), MARGIN_STAMP).map((a) => a.id));
+  for (const a of arxivIn(text(1), ARXIV_STAMP)) {
+    add({ kind: 'arxiv', ...a, ...(margin.has(a.id) ? { marginStamp: true } : {}), from: 'arXiv stamp on page 1' });
+  }
   for (const doi of metadataDois(meta)) addDoi(doi, 'DOI in the PDF metadata');
   for (const doi of doisIn(text(1))) addDoi(doi, 'DOI on page 1');
   for (const a of arxivIn(text(1), ARXIV_MENTION)) add({ kind: 'arxiv', ...a, from: 'arXiv ID on page 1' });

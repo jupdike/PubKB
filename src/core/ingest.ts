@@ -361,6 +361,12 @@ async function identify(
         const notes = [`OpenAlex's title differs from page 1's, which matches arXiv's.`];
         return { work, by: `${c.from} (${label(c)})`, notes, extraAliases: [], arxivEntry: entry, matched: c };
       }
+      // arXiv prints its dated margin stamp only on the paper it belongs to, so the stamp alone
+      // identifies it: a translation, or a title in another script, can't match either title.
+      if (c.marginStamp) {
+        const notes = ["Neither OpenAlex's title nor arXiv's is on page 1; arXiv's dated margin stamp identifies it."];
+        return { work, by: `${c.from} (${label(c)})`, notes, extraAliases: [], ...(entry ? { arxivEntry: entry } : {}), matched: c };
+      }
     }
     tried.push(candidateOf(work, `${label(c)} (${c.from}): its title isn't on page 1`));
   }

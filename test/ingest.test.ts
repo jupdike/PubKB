@@ -301,6 +301,34 @@ test('an arXiv preprint: identified by its stamp, filed under its W-id, abstract
   }
 });
 
+test("a translation: arXiv's dated margin stamp identifies it though neither title is on page 1", { skip }, async () => {
+  const h = await harness();
+  try {
+    // The page's title is in another language: the record's title (OpenAlex's and arXiv's) isn't on it.
+    await h.drop('perevod.pdf', arxivPdf('2101.00001', 'Sinteticheskoe issledovanie voobrazhaemykh grafov'));
+    const r = one(await h.run(), 'added');
+    assert.equal(r.key, 'W100');
+    assert.equal(r.identifiedBy, 'arXiv stamp on page 1 (arXiv:2101.00001)');
+    assert.deepEqual((await readMeta(h.lib, 'W100')).discrepancies, [
+      "Neither OpenAlex's title nor arXiv's is on page 1; arXiv's dated margin stamp identifies it.",
+    ]);
+
+    // An undated, stamp-like reference on page 1 isn't arXiv's stamp: the title still has to match.
+    await h.drop(
+      'cites-it.pdf',
+      makePdf({
+        pages: [
+          ['A Short Note Citing Graphs', 'A. Nonymous', 'We build on Lovelace and Turing, arXiv:2101.00001 [cs.LG].', ...body(4)],
+        ],
+      }),
+    );
+    const v = one(await h.run(), 'review');
+    assert.match(v.candidates.map((c) => c.note).join('\n'), /arXiv:2101\.00001 \(arXiv stamp on page 1\): its title isn't on page 1/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('a journal PDF: the DOI on page 1 identifies it; venue set, abstract clipped from the PDF', { skip }, async () => {
   const h = await harness();
   try {
