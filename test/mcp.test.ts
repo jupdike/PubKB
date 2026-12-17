@@ -246,13 +246,13 @@ async function harness() {
 
 // ---- Tests ----------------------------------------------------------------------
 
-test('tools/list: the eighteen tools, read-only ones marked, schemas with required arguments', async () => {
+test('tools/list: the nineteen tools, read-only ones marked, schemas with required arguments', async () => {
   const h = await harness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [
       'pubkb_add', 'pubkb_add_authors', 'pubkb_author_candidates', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
-      'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_garbled', 'pubkb_mark_reprint', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
+      'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_garbled', 'pubkb_mark_reprint', 'pubkb_merge_persons', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
       'pubkb_set_abstract', 'pubkb_verify_person',
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
@@ -790,6 +790,31 @@ test('pubkb_verify_person: records the ORCID and tags Verified; refuses on any d
   }
 });
 
+test('pubkb_merge_persons: by thought ID, never a name; pending-delete, then merged once the human deletes the other', async () => {
+  const h = await harness();
+  try {
+    const alan = h.brain.ofType('Person').find((p) => p.name === 'Alan Turing')!;
+    const personType = h.brain.byName('Person', 2)[0]!.id;
+    const twin = h.brain.add({ name: 'A. M. Turing', kind: 1, typeId: personType });
+    await h.brain.client.addUrl(BRAIN_ID, twin, 'https://openalex.org/A3', 'OpenAlex');
+    AUTHORS.A3!.orcid = null;
+    try {
+      assert.match((await h.call('pubkb_merge_persons', { keep: 'Alan Turing', others: [twin] })).error, /A name doesn't identify a person/);
+      const first = await h.call('pubkb_merge_persons', { keep: alan.id, others: [twin] });
+      assert.deepEqual([first.result, first.openalex, first.toDelete[0].thoughtId], ['pending-delete', ['A2', 'A3'], twin]);
+      assert.ok(first.usage.thebrain.writes > 0);
+      h.brain.remove(twin);
+      const second = await h.call('pubkb_merge_persons', { keep: alan.id });
+      assert.deepEqual([second.result, pubkbBlockOf(h.brain.notes.get(alan.id)!)], ['merged', 'openalex: A2, A3']);
+      assert.equal((await h.call('pubkb_merge_persons', { keep: alan.id })).result, 'unchanged');
+    } finally {
+      AUTHORS.A3!.orcid = `https://orcid.org/${THIRD_ORCID}`;
+    }
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('pubkb_ingest: the PDF of a Resolved stub upgrades it to Verified, on the same thought', { skip: noPoppler }, async () => {
   const h = await harness();
   try {
@@ -852,7 +877,7 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
     for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
     const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
-    assert.equal(list.result.tools.length, 18);
+    assert.equal(list.result.tools.length, 19);
     const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
     assert.deepEqual(found.matches, []);
     assert.match(stderr, /pubkb mcp: serving the library/);

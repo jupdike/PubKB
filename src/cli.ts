@@ -8,7 +8,7 @@ import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
 import { markGarbled, type MarkGarbledResult } from './core/garbled.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { type AuthorCandidatesResult, authorCandidates } from './core/author-candidates.ts';
-import { BrainWriter, type SyncResult } from './core/brain.ts';
+import { BrainWriter, type MergePersonsResult, type SyncResult } from './core/brain.ts';
 import { type Config, ConfigError, loadConfig } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { type BrainOutcome, ingest, type IngestResult, type NewWork } from './core/ingest.ts';
@@ -47,6 +47,13 @@ Commands:
                     The human's word: add authors to a PKB- work (its key or
                     HAL ID), after the ones it has, and link their Person
                     thoughts to it. Never removes or reorders an author.
+  merge-persons <keep> [<other>...] [--ids <A-id>...] [--json]
+                    The human's word that Person thoughts are one person:
+                    <keep> (thought ID or ORCID) survives, each <other>
+                    (thought ID) is for the human to delete in TheBrain.
+                    Run it, delete the thoughts it names, run it again.
+                    --ids attaches author IDs that have no Person yet.
+                    Never a name; refuses on any ORCID conflict.
   author-candidates [<work>] [--position <n>] [--name <name>] [--limit <n>]
                     [--top-works <n>] [--json]
                     Read-only: OpenAlex's candidates for a person, for the
@@ -113,6 +120,8 @@ async function main(argv: string[]): Promise<number> {
       return authorsCommand(args);
     case 'author-candidates':
       return authorCandidatesCommand(args);
+    case 'merge-persons':
+      return mergePersonsCommand(args);
     case 'abstract':
       return abstractCommand(args);
     case 'garbled':
@@ -368,6 +377,63 @@ async function authorsCommand(args: string[]): Promise<number> {
     console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
   }
   return r.brain && 'error' in r.brain ? 1 : 0;
+}
+
+async function mergePersonsCommand(args: string[]): Promise<number> {
+  const people: string[] = [];
+  const ids: string[] = [];
+  let asJson = false;
+  let inIds = false;
+  for (const a of args) {
+    if (a === '--json') asJson = true;
+    else if (a === '--ids') inIds = true;
+    else if (a.startsWith('--')) {
+      console.error(`Unknown option: ${a}\n\n${USAGE}`);
+      return 2;
+    } else if (inIds) ids.push(...a.split(',').filter(Boolean));
+    else people.push(a);
+  }
+  const [keep, ...others] = people;
+  if (!keep) {
+    console.error(`Name the Person to keep (thought ID or ORCID), then the others (thought IDs).\n\n${USAGE}`);
+    return 2;
+  }
+  const config = loadConfig();
+  const openalex = openAlexClient(config, libraryPaths(config.libraryDir).openalexCache);
+  const writer = brainWriter(config, openalex);
+  if (typeof writer === 'string') {
+    console.error(writer);
+    return 1;
+  }
+  let r: MergePersonsResult;
+  try {
+    r = await writer.mergePersons(keep, others, ids);
+  } catch (err) {
+    console.error(brainError(err));
+    return 1;
+  }
+  if (asJson) {
+    console.log(JSON.stringify({ ...r, usage: { openalex: openalex.usage, thebrain: writer.client.usage } }, null, 2));
+    return r.result === 'refused' ? 1 : 0;
+  }
+  const lines = [`${r.result.padEnd(15)}${r.name ?? '?'} (${r.thoughtId})`];
+  if (r.reason) lines.push(`  ${r.reason}`);
+  if (r.result !== 'refused') lines.push(`  orcid: ${r.orcid ?? 'none'} · openalex: ${r.openalex.join(', ') || 'none'}`);
+  if (r.changes.length) lines.push(`  changed: ${r.changes.join(', ')}`);
+  for (const t of r.toDelete ?? []) {
+    lines.push(`  delete in TheBrain: ${t.name ?? '?'} (${t.thoughtId}), ${t.orcid ? `ORCID ${t.orcid}` : 'no ORCID'}, ${t.openalex.join(', ') || 'no author ID'}`);
+    for (const w of t.works) lines.push(`    authored: ${w.name ?? w.thoughtId}`);
+  }
+  for (const l of r.leftOnOthers ?? []) {
+    lines.push(`  left on ${l.name ?? '?'} (${l.thoughtId}), to move by hand:`);
+    for (const x of l.links) lines.push(`    ${x.as} ${x.name ?? x.thoughtId}${x.type ? ` (${x.type})` : ''}`);
+    if (l.tags.length) lines.push(`    tags: ${l.tags.join(', ')}`);
+    if (l.note) lines.push(`    note: ${l.note.length > 200 ? `${l.note.slice(0, 200)}…` : l.note}`);
+  }
+  for (const w of r.warnings) lines.push(`  warning: ${w}`);
+  if (r.note) lines.push('', r.note);
+  console.log(lines.join('\n'));
+  return r.result === 'refused' ? 1 : 0;
 }
 
 async function authorCandidatesCommand(args: string[]): Promise<number> {

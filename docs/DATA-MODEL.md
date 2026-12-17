@@ -581,7 +581,11 @@ Anything below this line belongs to the human (or Cerebro). pubkb never edits it
 The Publication block also has `version`, `hal`, `aliases`, `year` and `venue` when
 they're known, and `reprint` (the reprint's W-id and DOI) for a reprint.
 
-- **Person:** `orcid`, `openalex` (author ID).
+- **Person:** `orcid`, `openalex` (author IDs). Both are written from the
+  identifier URLs the thought carries, as a comma-separated list in the order
+  the block already had them, new ones last: a merged Person reads
+  `openalex: A5111853114, A5166890364, A5046429639, A5110321257`. While a merge
+  is pending, `merging:` names the Persons to be deleted (see "Merging Persons").
 - **Organization:** `ror`, `openalex` (institution ID).
 - **Venue:** `openalex` (source ID), `issn_l` when there is one.
 
@@ -610,7 +614,21 @@ as attached, since the server redirects it.
 Person, Organization and Venue thoughts carry their identifiers as URL
 attachments too: `ORCID` → `https://orcid.org/<id>`, `ROR` →
 `https://ror.org/<id>`, `OpenAlex` → `https://openalex.org/<A-, I- or S-id>`.
-Those URLs are how pubkb finds them again.
+Those URLs are how pubkb finds them again. A Person may carry several
+`OpenAlex` URLs, one per author record OpenAlex split the person into; any of
+them finds it.
+
+**One URL on two thoughts.** Checked against the running app (PubKB Scratch,
+December 2026): the local API answers `409` with `{"error": "UrlAlreadyAttached",
+"attachmentId": …, "message": "… is already attached to this thought."}` only
+when the same thought already carries the URL (the scheme is ignored, so the
+`http://` form counts). It **accepts** a URL another thought carries, and
+`by-location` then lists both. TheBrain's MCP server does refuse that case
+("already attached"), so the two differ. `addUrl` tells the three answers apart:
+`added`, `present` (this thought), and `elsewhere` (a 409 when the URL isn't on
+this thought, which the local API doesn't send today), by checking a 409
+against `by-location`. pubkb never puts one identifier on two thoughts on its
+own, except while merging Persons.
 
 ### File attachment: the arXiv abstract
 
@@ -641,7 +659,14 @@ before the OpenAlex author URL; for an Organization, ROR before OpenAlex. Never
 by name (CLAUDE.md, rule 7): two authors with one name and different
 identifiers are two Person thoughts. If two thoughts carry the same identifier,
 pubkb stops (for a publication) or doesn't link (for a person, organization or
-venue) and says so. The human merges them.
+venue) and says so. The human merges them: Persons with `pubkb merge-persons`
+(see "Merging Persons"), anything else in TheBrain.
+
+**Entity blocks follow the URLs.** When sync attaches a new identifier to a
+Person, Organization or Venue, it rewrites the block's `orcid`, `ror` and
+`openalex` from every identifier URL the thought carries, not from the one
+work being synced, so a merged Person keeps all its author IDs. Other lines
+(`issn_l`, `merging`) stay.
 
 **Idempotent.** A sync reads the thought's graph and note first and writes only
 what's missing, so an unchanged work costs reads and no writes.
@@ -726,7 +751,13 @@ the human) has confirmed: an `ORCID` URL attachment, an `orcid` line on top of
 the Person's block, and the `Verified` tag. It refuses, changing nothing, when
 the thought already carries a different ORCID, when another thought carries
 this one (rule 7: the human merges people), or when OpenAlex lists a different
-ORCID for one of the person's author IDs.
+ORCID for one of the person's author IDs. It rewrites the block's `openalex`
+line from the thought's URLs, so a merged Person keeps its whole list.
+
+**One person, several Persons.** OpenAlex sometimes splits one person into
+several author records, and pubkb makes one Person per author ID (rule 7), so
+one human can have several Person thoughts. On the human's word they're merged
+with `pubkb merge-persons` (below).
 
 **Finding a person.** OpenAlex sometimes lists an author with `author.id`
 null, only a name (first case: Xavier Leroy on W2168254994), so ingest has no
@@ -740,6 +771,60 @@ and library works already carrying each. It's read-only and decides nothing:
 the human picks by author ID or ORCID. Then `pubkb_add_authors` for a `PKB-`
 work, or `pubkb_verify_person` for an ORCID. An OpenAlex-keyed work has no
 tool to add an author yet (PLAN.md, open decisions).
+
+## Merging Persons
+
+`pubkb merge-persons <keep> [<other>…] [--ids <A…>…]` (MCP:
+`pubkb_merge_persons`) runs **only on the human's word** that the Persons are
+one person. A shared name is a reason to look, never an identity. `keep`, the
+survivor, is a Person thought ID or ORCID; each `other` is a Person thought ID.
+Never a name. First case, merged by hand before the tool existed: Peter van
+Emde Boas, one Person carrying his ORCID and four OpenAlex author IDs.
+
+pubkb deletes no thought (CLAUDE.md, rule 10), so a merge is one command run
+twice:
+
+1. **While the others exist** (result `pending-delete`). It checks that every
+   thought is a Person, that between them they carry at most one ORCID (in
+   URLs or blocks), and that OpenAlex lists no other ORCID for any of their
+   author IDs (singleton lookups, free and cached). Otherwise it refuses and
+   writes nothing. Then it:
+   - attaches every ORCID and author ID to the survivor, at once. The local
+     API lets a URL sit on two thoughts (see "One URL on two thoughts"), and
+     that is the safety net: until the others are deleted, sync finds several
+     thoughts carrying the person's IDs, warns "several thoughts carry …", and
+     links no work to the person. Nothing goes to a thought about to be
+     deleted. If TheBrain refuses an attachment (`elsewhere`), it's left for
+     the second pass.
+   - writes the survivor's block: the union of every ORCID and author ID, and
+     `merging:` with the others' thought IDs (`Verified` too, if it now has an
+     ORCID);
+   - links the survivor to each of the others' Publications with `Authored`,
+     with the old link's type and arrow. The link records nothing else: the
+     author's position is in the Publication's block (`authors: A… (n)`), keyed
+     by the author ID, which the survivor now carries, so it needs no change;
+   - reports without moving it what else is on the others (`leftOnOthers`):
+     links pubkb didn't make, tags other than `Verified`, and note text below
+     the separator. The human moves those;
+   - names each thought for the human to delete (`toDelete`), with what tells
+     two thoughts of one name apart: its ORCID or `null`, its author IDs, and
+     its works.
+2. **After the human deletes them** in TheBrain (deleting, not forgetting: a
+   forgotten thought still carries its URLs). Run it again with the same
+   arguments, or the survivor alone, since its `merging:` line remembers the
+   others. It attaches any ID in the block not attached yet and takes the
+   `merging:` line off: `merged`. Run again, `unchanged`. A named thought that
+   isn't in the brain and wasn't pending is reported as `missing`.
+
+`--ids` (MCP: `ids`) claims author IDs that have no Person yet, so later
+ingests link to the survivor instead of making new Persons. Each must exist in
+OpenAlex; it's attached and added to the block at once. One that a Person not
+named in the call already carries is refused, naming that thought: that's a
+merge. An ID from the merged thoughts that some other, unnamed thought also
+carries is only a warning.
+
+No other library file records a Person's thought ID (meta files record only
+the Publication's), so a merge touches the brain alone.
 
 ## Status lifecycle
 

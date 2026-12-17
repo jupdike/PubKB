@@ -334,6 +334,26 @@ export const TOOLS: ToolDef[] = [
     readOnly: false,
     run: (t, a) => t.verifyPerson(a as { person: string; orcid: string }),
   },
+  {
+    name: 'pubkb_merge_persons',
+    description:
+      "Merge Person thoughts that are one person (OpenAlex split them into several author records). Only on the human's word: never because " +
+      'two names match. Run it twice. First, while the others exist: it checks they share at most one ORCID (and that OpenAlex lists no other), ' +
+      "attaches every ORCID and author ID to the survivor, writes them in its note block, links it to the others' works, and returns " +
+      'pending-delete with the thoughts for the human to delete in TheBrain (pubkb deletes none) and what it left on them. After the human ' +
+      'deletes them, run it again: merged, then unchanged. ids claims author IDs no Person has yet. Refuses, changing nothing, on any ORCID conflict.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keep: { type: 'string', description: "The Person that survives: its thought ID or ORCID. Not a name." },
+        others: { type: 'array', items: { type: 'string' }, description: 'The Persons to merge into it, by thought ID. Not names.' },
+        ids: { type: 'array', items: { type: 'string' }, description: 'OpenAlex author IDs (A…) with no Person yet, to attach to it now.' },
+      },
+      required: ['keep'],
+    },
+    readOnly: false,
+    run: (t, a) => t.mergePersons(a as { keep: string; others?: string[]; ids?: string[] }),
+  },
 ];
 
 /** Checks arguments against a tool's schema (types, enums, ranges, required, no extras). Returns the problems. */

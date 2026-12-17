@@ -44,6 +44,10 @@ All of these share `src/core/`.
   read-only: OpenAlex's candidates for an author the work lists without an ID
   (or for a name), for the human to choose from (DATA-MODEL.md, "Finding a
   person").
+- `pubkb merge-persons <keep> [<other>…] [--ids <A…>…]` — on the human's
+  word, merges Person thoughts that are one person into `keep` (thought ID or
+  ORCID). Run it, let the human delete the others it names in TheBrain, run it
+  again (DATA-MODEL.md, "Merging Persons").
 - `pubkb sync [key…]` — writes works from the library to the brain.
 - `pubkb links [--check]` — gives every untyped link between pubkb's thoughts
   its link type (DATA-MODEL.md, "Links").
@@ -123,6 +127,7 @@ All of these share `src/core/`.
 | "X isn't in OpenAlex" / "file it as a new work" (a tech report, a thesis) | `pubkb_ingest` with `new: true`, the year from the human, and its HAL ID and `version` if given. Only on the human's word |
 | "X (a `PKB-` work) is by Y" | `pubkb_add_authors` with Y's OpenAlex author ID or ORCID. Never a name: if you only have the name, find the ID (another record of the work, the Person thought in the brain) and say where it came from |
 | "Who is author N of X?" / OpenAlex has no ID for an author | `pubkb_author_candidates`, then show the candidates to the human. Never pick one yourself |
+| "Persons X and Y are one person" | `pubkb_merge_persons` with `keep` (the one to keep: thought ID or ORCID) and `others` (thought IDs). Only on the human's word, never because names match. Show the human `toDelete` and `leftOnOthers`; once they've deleted those thoughts in TheBrain, call it again to finish |
 | "X and Y are the same work" | `pubkb_link_same_work`; if refused over a Cites link, `replaceCites: true` (the human's word is what allows it) |
 | "X is a reprint of Y" | `pubkb_mark_reprint` (already filed) or `pubkb_ingest` with `reprintOf` (a new PDF). Only on the human's word: OpenAlex doesn't link reprints to originals |
 | "Add `<DOI \| arXiv ID \| title>`" (no PDF) | `pubkb_add`: resolve it, create a Resolved stub, and report where open-access copies are |

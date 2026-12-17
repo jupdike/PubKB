@@ -669,6 +669,17 @@ export class PubkbTools {
     );
   }
 
+  /** Merges Person thoughts that are one person, on the human's word (BrainWriter.mergePersons). */
+  async mergePersons(a: { keep: string; others?: string[]; ids?: string[] }) {
+    return this.#serial(() =>
+      this.#metered(async () => {
+        const writer = this.#writerOrReason();
+        if (typeof writer === 'string') throw new ToolError(writer);
+        return writer.mergePersons(a.keep, a.others ?? [], a.ids ?? []);
+      }),
+    );
+  }
+
   // ---- Helpers -------------------------------------------------------------------
 
   /** The W-ids a work cites: its meta file's, or a stub's OpenAlex record's (a free lookup). */

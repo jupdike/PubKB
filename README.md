@@ -191,6 +191,7 @@ pubkb sync                        # every work in the library
 pubkb sync W2741809807            # one work
 pubkb links --check               # count the links that have no link type yet
 pubkb links                       # give them their types
+pubkb merge-persons <keep> <other>  # one person as two Person thoughts (run, delete <other>, run again)
 ```
 
 Each work becomes a Publication thought with its tags (status, version, year),
@@ -212,6 +213,13 @@ the separator. The only things it removes are its own Status and Version
 tags, to change them: `Preprint` (or `Reprint`) when the published PDF replaces a preprint's,
 and `Resolved` when a paper you'd only resolved gets its PDF. The details are in
 [docs/DATA-MODEL.md](docs/DATA-MODEL.md#writing-the-brain).
+
+OpenAlex sometimes splits one person into several author records, and each
+becomes a Person thought. When you say they're one person, `pubkb merge-persons`
+moves every ORCID and author ID and every work onto the one you keep, and names
+the others for you to delete in TheBrain (pubkb deletes no thought). Run it again
+once they're gone, and it finishes. See
+[docs/DATA-MODEL.md](docs/DATA-MODEL.md#merging-persons).
 
 ## Running `pubkb serve` at login (macOS)
 
@@ -290,7 +298,8 @@ The code and docs in this repo are dedicated to the public domain under
 paper, read its abstract or text (and get its PDF's path), see what it cites
 and what cites it, ingest PDFs, add a paper you don't have yet as a Resolved
 stub (with where to find open-access copies; pubkb never downloads them), link
-two versions that are separate works, and record a confirmed ORCID. Every
+two versions that are separate works, record a confirmed ORCID, and merge
+Person thoughts that are one person. Every
 result says what it cost in OpenAlex calls and dollars.
 
 ## Using PubKB from other projects

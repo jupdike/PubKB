@@ -23,10 +23,10 @@ import path from 'node:path';
 import type { Config } from './config.ts';
 import { workParties } from './ingest.ts';
 import { listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
-import { type OpenAlexClient, workFacts } from './openalex.ts';
+import { type OpenAlexClient, shortId, workFacts } from './openalex.ts';
 import { writeJsonAtomic } from './fsutil.ts';
 import { HttpError } from './http.ts';
-import { likelySameWork, normalizeOrcid, normalizeTitle, type WorkFacts } from './ids.ts';
+import { likelySameWork, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './ids.ts';
 import {
   type Attachment,
   type Link,
@@ -63,6 +63,7 @@ export const LINK_ARROWS: Record<LinkTypeName, 'to child' | 'to parent' | 'none'
   'Published in': 'to parent', // Publication → Venue
   'Same work': 'none',
 };
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NO_LINK_TYPES = "this brain's plan has no link types, so links are left untyped";
 
 /** Person thoughts are made for at most this many authors of one work, in author order. */
@@ -139,6 +140,55 @@ export interface VerifyPersonResult {
   /** The ORCIDs the thought carries, when one differs. */
   orcids?: string[];
   changes: string[];
+}
+
+export interface PersonSummary {
+  thoughtId: string;
+  name?: string;
+  /** Its ORCID, or null: how two thoughts with one name are told apart. */
+  orcid: string | null;
+  openalex: string[];
+  /** The Publications it's linked to as author. */
+  works: { thoughtId: string; name?: string }[];
+}
+
+export interface LeftOnPerson {
+  thoughtId: string;
+  name?: string;
+  /** Links pubkb didn't make (anything but Authored to a Publication), from the other end's side. */
+  links: { thoughtId: string; name?: string; as: 'parent' | 'child' | 'jump'; type?: string }[];
+  /** Tags other than Verified. */
+  tags: string[];
+  /** The note's text below the pubkb block. */
+  note?: string;
+}
+
+export interface MergePersonsResult {
+  /**
+   * `pending-delete`: the others still exist; the human deletes them in TheBrain, then runs it again.
+   * `merged`: this run finished it (or claimed IDs). `unchanged`: nothing was left to do.
+   */
+  result: 'pending-delete' | 'merged' | 'unchanged' | 'refused';
+  /** The survivor. */
+  thoughtId: string;
+  name?: string;
+  reason?: string;
+  /** The survivor's identifiers, as its block lists them after this run. */
+  orcid?: string;
+  openalex: string[];
+  /** On a refusal over ORCIDs, the ones the thoughts carry. */
+  orcids?: string[];
+  /** The ORCID OpenAlex lists for each author ID (null: none). */
+  openalexOrcids: Record<string, string | null>;
+  changes: string[];
+  /** The thoughts for the human to delete in TheBrain. */
+  toDelete?: PersonSummary[];
+  /** What pubkb didn't move off them: for the human to move by hand. */
+  leftOnOthers?: LeftOnPerson[];
+  /** Thoughts named as others that aren't in the brain and weren't pending. */
+  missing?: string[];
+  warnings: string[];
+  note?: string;
 }
 
 export interface BrainWriterOptions {
@@ -387,7 +437,9 @@ export class BrainWriter {
     ];
     for (const u of urls) {
       if (!u.url || [u.url, ...(u.also ?? [])].some((x) => hasUrl(graph.attachments, x))) continue;
-      if (await this.#c.addUrl(this.#b, id, u.url, u.name)) changes.push(`attachment ${u.name}`);
+      const added = await this.#c.addUrl(this.#b, id, u.url, u.name);
+      if (added === 'added') changes.push(`attachment ${u.name}`);
+      else if (added === 'elsewhere') warnings.push(`${u.url} wasn't attached: TheBrain says another thought carries it`);
     }
 
     // The arXiv abstract, as a file (arXiv's metadata is CC0). Never any other abstract.
@@ -563,7 +615,9 @@ export class BrainWriter {
       { name: 'OpenAlex', url: pub.openalex },
     ]) {
       if (!u.url || hasUrl(graph.attachments, u.url)) continue;
-      if (await this.#c.addUrl(this.#b, id, u.url, u.name)) changes.push(`attachment ${u.name}`);
+      const added = await this.#c.addUrl(this.#b, id, u.url, u.name);
+      if (added === 'added') changes.push(`attachment ${u.name}`);
+      else if (added === 'elsewhere') warnings.push(`${u.url} wasn't attached: TheBrain says another thought carries it`);
     }
     if (await this.#writeBlock(id, stubBlock(spec))) changes.push('note');
 
@@ -733,11 +787,281 @@ export class BrainWriter {
       await this.#c.createLink(this.#b, { thoughtIdA: id, thoughtIdB: verified, relation: Relation.Parent });
       changes.push('tag Verified');
     }
-    const fields = parseBlock(pubkbBlockOf(await this.#c.getNoteMarkdown(this.#b, id)) ?? '');
-    delete fields.orcid;
-    const block = entityBlock({ orcid, ...fields });
-    if (await this.#writeBlock(id, block)) changes.push('note');
+    // The block's identifiers, every one the thought carries (a merged Person lists several OpenAlex IDs).
+    const note = await this.#c.getNoteMarkdown(this.#b, id);
+    const attachments = [...(graph.attachments ?? []), { id: '', sourceId: id, type: 3, location: url }];
+    const block = entityBlock(entityFields({ orcid, openalex: undefined }, parseBlock(pubkbBlockOf(note) ?? ''), attachments, 'A'));
+    if (await this.#writeBlock(id, block, note)) changes.push('note');
     return { ...base, result: changes.length ? 'verified' : 'exists', changes };
+  }
+
+  // ---- Merging Person thoughts (pubkb merge-persons) --------------------------------
+
+  /**
+   * Merges Person thoughts that are one person, on the human's word: `keep` (a thought ID or ORCID)
+   * survives, the `others` (thought IDs) are for the human to delete, since pubkb deletes no thought
+   * (CLAUDE.md, rule 10). `claim` adds OpenAlex author IDs that have no Person yet. Never by name.
+   *
+   * One command, run twice. While any other still exists (pass 1), it checks they're all Persons with
+   * one ORCID between them (and that OpenAlex lists no other for their author IDs), attaches every
+   * ORCID and author ID to the survivor (TheBrain's local API lets one URL sit on two thoughts, and
+   * then sync warns "several thoughts carry …" and links nothing for that person until the duplicates
+   * are gone), writes the survivor's block with all of them and a `merging:` line naming the others,
+   * links the survivor to the others' works (Authored), and reports what it didn't move: result
+   * `pending-delete`. Once they're deleted (pass 2), it attaches anything still missing and takes the
+   * `merging:` line off: `merged`. After that, `unchanged`. A refusal changes nothing.
+   */
+  async mergePersons(keep: string, others: string[] = [], claim: string[] = []): Promise<MergePersonsResult> {
+    const openalexClient = this.#openalex;
+    if (!openalexClient) throw new BrainError('merging Persons needs OpenAlex, to check their ORCIDs');
+    const types = await this.typeIds();
+    await this.#loadTags();
+    await this.#loadLinkTypes();
+    const warnings: string[] = [];
+    this.#warnNoLinkTypes(warnings);
+
+    // Who: the survivor by thought ID or ORCID, the others by thought ID. Never a name (rule 7).
+    let keepId: string;
+    const k = keep.trim();
+    if (GUID.test(k)) keepId = k.toLowerCase();
+    else {
+      const orcid = normalizeOrcid(k);
+      if (!orcid) throw new BrainError(`Name the Person to keep by its thought ID or ORCID, not "${keep}". A name doesn't identify a person.`);
+      const ids = await this.#idsByUrl(`https://orcid.org/${orcid}`);
+      if (!ids.length) throw new BrainError(`No thought in the brain carries https://orcid.org/${orcid}.`);
+      if (ids.length > 1) throw new BrainError(`Several thoughts carry https://orcid.org/${orcid}: ${ids.join(', ')}. Name the one to keep by its thought ID.`);
+      keepId = ids[0]!;
+    }
+    const otherIds: string[] = [];
+    for (const o of others) {
+      const id = o.trim().toLowerCase();
+      if (!GUID.test(id)) throw new BrainError(`Name each other Person by its thought ID, not "${o}". A name doesn't identify a person.`);
+      if (id === keepId) throw new BrainError(`${id} is the Person to keep; it can't be merged into itself.`);
+      if (!otherIds.includes(id)) otherIds.push(id);
+    }
+    const claimed: string[] = [];
+    for (const c of claim) {
+      const a = normalizeOpenAlexId(c, 'A');
+      if (!a) throw new BrainError(`${c} isn't an OpenAlex author ID (A…).`);
+      if (!claimed.includes(a)) claimed.push(a);
+    }
+
+    if (!(await this.#c.getThought(this.#b, keepId))) throw new BrainError(`No thought ${keepId} in the brain.`);
+    const kg = await this.#c.getGraph(this.#b, keepId);
+    const keepNote = await this.#c.getNoteMarkdown(this.#b, keepId);
+    const fields = parseBlock(pubkbBlockOf(keepNote) ?? '');
+    const pending = idList(fields.merging);
+    const base = { thoughtId: keepId, ...(kg.activeThought.name ? { name: kg.activeThought.name } : {}) };
+    const refuse = (reason: string, extra: Partial<MergePersonsResult> = {}): MergePersonsResult => ({
+      ...base,
+      result: 'refused',
+      reason,
+      openalex: idList(fields.openalex),
+      openalexOrcids: {},
+      changes: [],
+      warnings,
+      ...extra,
+    });
+    if (kg.type?.id !== types.Person) return refuse(`${kg.activeThought.name ?? keepId} isn't a Person thought`);
+
+    // The others still in the brain: those named now, and those an earlier pass recorded as pending.
+    const present: { id: string; graph: ThoughtGraph; note: string; fields: Record<string, string> }[] = [];
+    const missing: string[] = [];
+    for (const id of [...new Set([...pending, ...otherIds])]) {
+      if (id === keepId) continue;
+      if (!(await this.#c.getThought(this.#b, id))) {
+        if (!pending.includes(id)) missing.push(id);
+        continue;
+      }
+      const graph = await this.#c.getGraph(this.#b, id);
+      if (graph.type?.id !== types.Person) return refuse(`${graph.activeThought.name ?? id} (${id}) isn't a Person thought`);
+      const note = await this.#c.getNoteMarkdown(this.#b, id);
+      present.push({ id, graph, note, fields: parseBlock(pubkbBlockOf(note) ?? '') });
+    }
+    const firstPass = present.length > 0;
+
+    // Every ORCID and author ID: the survivor's first, in its block's order, then the others', then the claimed.
+    const orcidHolders = new Map<string, string[]>();
+    const openalex: string[] = [];
+    const idsOf = (f: Record<string, string>, g: ThoughtGraph) => {
+      const c = identifiersOf(g.attachments, 'A');
+      return {
+        orcid: [...new Set([...idList(f.orcid).map((x) => normalizeOrcid(x)), ...c.orcid].filter((x): x is string => Boolean(x)))],
+        openalex: [...new Set([...idList(f.openalex).map((x) => normalizeOpenAlexId(x, 'A')), ...c.openalex].filter((x): x is string => Boolean(x)))],
+      };
+    };
+    const each = [{ id: keepId, ids: idsOf(fields, kg) }, ...present.map((p) => ({ id: p.id, ids: idsOf(p.fields, p.graph) }))];
+    for (const t of each) {
+      for (const o of t.ids.orcid) orcidHolders.set(o, [...(orcidHolders.get(o) ?? []), t.id]);
+      for (const a of t.ids.openalex) if (!openalex.includes(a)) openalex.push(a);
+    }
+    for (const a of claimed) if (!openalex.includes(a)) openalex.push(a);
+    if (orcidHolders.size > 1) {
+      return refuse(
+        `the Persons carry different ORCIDs: ${[...orcidHolders].map(([o, ids]) => `${o} (${ids.join(', ')})`).join('; ')}. Different ORCIDs are different people; nothing was changed.`,
+        { orcids: [...orcidHolders.keys()] },
+      );
+    }
+    const orcid = [...orcidHolders.keys()][0];
+
+    // What OpenAlex lists for each author ID (free lookups, cached). A claimed ID must exist there.
+    const openalexOrcids: Record<string, string | null> = {};
+    for (const a of openalex) {
+      let rec;
+      try {
+        rec = await openalexClient.getAuthor(a);
+      } catch (err) {
+        if (claimed.includes(a)) return refuse(`the OpenAlex lookup of ${a} failed (${(err as Error).message}), so it couldn't be checked. Nothing was changed.`);
+        warnings.push(`OpenAlex lookup of ${a} failed (${(err as Error).message}); its ORCID wasn't checked.`);
+        continue;
+      }
+      if (!rec) {
+        if (claimed.includes(a)) return refuse(`OpenAlex has no author ${a}. Nothing was changed.`);
+        warnings.push(`OpenAlex has no author ${a}; its ORCID wasn't checked.`);
+        continue;
+      }
+      const now = shortId(rec.id);
+      if (now !== a) warnings.push(`OpenAlex now lists ${a} as ${now}.`);
+      openalexOrcids[a] = rec.orcid ? (normalizeOrcid(rec.orcid) ?? null) : null;
+    }
+    const expected = orcid ?? Object.values(openalexOrcids).find((o): o is string => Boolean(o));
+    const disagree = Object.entries(openalexOrcids).filter(([, o]) => o && o !== expected);
+    if (disagree.length) {
+      const listed = Object.entries(openalexOrcids).filter(([, o]) => o);
+      return refuse(
+        orcid
+          ? `OpenAlex lists a different ORCID than ${orcid} for ${disagree.map(([a, o]) => `${a} (${o})`).join(', ')}. Nothing was changed; check which is right.`
+          : `OpenAlex lists different ORCIDs for these author IDs: ${listed.map(([a, o]) => `${a} (${o})`).join(', ')}. Nothing was changed; they're different people.`,
+        { openalexOrcids },
+      );
+    }
+
+    // An identifier on a thought not named here: a claimed one is refused (that's a merge, the human's
+    // word), any other is reported.
+    const named = new Set([keepId, ...present.map((p) => p.id)]);
+    const urls = [
+      ...(orcid ? [{ name: 'ORCID', id: orcid, url: `https://orcid.org/${orcid}` }] : []),
+      ...openalex.map((a) => ({ name: 'OpenAlex', id: a, url: `https://openalex.org/${a}` })),
+    ];
+    const describe = async (id: string) => `${(await this.#c.getThought(this.#b, id))?.name ?? '?'} (${id})`;
+    for (const u of urls) {
+      const elsewhere = (await this.#idsByUrl(u.url)).filter((x) => !named.has(x));
+      if (!elsewhere.length) continue;
+      const who = (await Promise.all(elsewhere.map(describe))).join(', ');
+      if (claimed.includes(u.id) && !each.some((t) => t.ids.openalex.includes(u.id))) {
+        return refuse(`${u.id} is already on ${who}. Claiming it would be a merge: name that Person as another one to merge, on the human's word. Nothing was changed.`, {
+          openalexOrcids,
+        });
+      }
+      warnings.push(`${u.url} is also on ${who}, not named here. If that's the same person, name it too; sync won't link this person until only one thought carries it.`);
+    }
+
+    // Writes. Identifiers first, so the survivor is found by every one of them from now on.
+    const changes: string[] = [];
+    const carried = identifiersOf(kg.attachments, 'A');
+    const has = new Set([...carried.orcid, ...carried.openalex]);
+    for (const u of urls) {
+      if (has.has(u.id)) continue;
+      const r = await this.#c.addUrl(this.#b, keepId, u.url, u.name);
+      if (r === 'elsewhere') {
+        warnings.push(
+          firstPass
+            ? `${u.url} wasn't attached yet: TheBrain says another thought carries it. Run merge-persons again once the others are deleted.`
+            : `${u.url} wasn't attached: TheBrain says another thought carries it.`,
+        );
+        continue;
+      }
+      if (r === 'added') changes.push(`attachment ${u.name} ${u.id}`);
+      has.add(u.id);
+    }
+
+    // The block: every identifier, and while the others exist, the merge they're pending on.
+    const blockOpenalex = openalex.filter((a) => firstPass || has.has(a));
+    const blockOrcid = orcid && (firstPass || has.has(orcid)) ? orcid : undefined;
+    const rest = Object.fromEntries(Object.entries(fields).filter(([key]) => !['orcid', 'openalex', 'merging'].includes(key)));
+    const merging = firstPass ? [...new Set([...pending, ...present.map((p) => p.id)])].join(', ') : undefined;
+    const block = entityBlock({ orcid: blockOrcid, openalex: blockOpenalex.join(', ') || undefined, ...rest, merging });
+    if (await this.#writeBlock(keepId, block, keepNote)) changes.push('note');
+
+    if (orcid && has.has(orcid)) {
+      const verified = await this.#tag('Verified');
+      if (!(kg.tags ?? []).some((t) => t.id === verified)) {
+        await this.#c.createLink(this.#b, { thoughtIdA: keepId, thoughtIdB: verified, relation: Relation.Parent });
+        changes.push('tag Verified');
+      }
+    }
+
+    // The others' works: an Authored link from the survivor to each, with the old link's type and arrow.
+    // The author's position isn't on the link: it's in the Publication's block, by author ID, which the
+    // survivor now carries. Everything else on the others is reported for the human, not moved.
+    const keepNear = neighbours(kg);
+    const keepTypeOf = typesInGraph(kg);
+    const authored = this.#linkTypes?.Authored;
+    const toDelete: PersonSummary[] = [];
+    const leftOnOthers: LeftOnPerson[] = [];
+    for (const p of present) {
+      const g = p.graph;
+      const typeOf = typesInGraph(g);
+      const names = new Map([...(g.parents ?? []), ...(g.children ?? []), ...(g.jumps ?? [])].map((t) => [t.id, t.name ?? undefined]));
+      const works: PersonSummary['works'] = [];
+      const links: LeftOnPerson['links'] = [];
+      for (const l of g.links ?? []) {
+        if ((l.meaning ?? 1) !== 1) continue;
+        const other = l.thoughtIdA === p.id ? l.thoughtIdB : l.thoughtIdA;
+        const name = names.get(other);
+        const as = l.relation === Relation.Jump ? 'jump' : (l.relation === Relation.Child) === (l.thoughtIdA === p.id) ? 'child' : 'parent';
+        const isAuthored = as === 'child' && linkTypeFor(l, typeOf, types) === 'Authored' && (!l.typeId || l.typeId === authored);
+        if (!isAuthored || other === keepId) {
+          links.push({ thoughtId: other, ...(name ? { name } : {}), as, ...(l.typeId ? { type: this.#linkTypeNames.get(l.typeId) ?? l.typeId } : {}) });
+          continue;
+        }
+        works.push({ thoughtId: other, ...(name ? { name } : {}) });
+        if (keepNear.has(other)) {
+          await this.#typeExisting(kg, keepId, other, keepTypeOf, 'Authored', `Authored ${name ?? other}`, changes);
+          continue;
+        }
+        const typeId = l.typeId ?? authored;
+        const linkId = await this.#c.createLink(this.#b, { thoughtIdA: keepId, thoughtIdB: other, relation: Relation.Child, ...(typeId ? { typeId } : {}) });
+        if (l.direction !== undefined && l.direction !== null && l.direction !== LinkDirection.Unset) {
+          await this.#c.updateLink(this.#b, linkId, [{ op: 'replace', path: '/direction', value: l.direction }]);
+        }
+        keepNear.add(other);
+        changes.push(`link Authored ${name ?? other}`);
+      }
+      const ids = idsOf(p.fields, g);
+      toDelete.push({ thoughtId: p.id, ...(g.activeThought.name ? { name: g.activeThought.name } : {}), orcid: ids.orcid[0] ?? null, openalex: ids.openalex, works });
+      const tags = (g.tags ?? []).map((t) => t.name ?? t.id).filter((n) => n.trim().toLowerCase() !== 'verified');
+      const note = noteBelowBlock(p.note);
+      if (links.length || tags.length || note) {
+        leftOnOthers.push({ thoughtId: p.id, ...(g.activeThought.name ? { name: g.activeThought.name } : {}), links, tags, ...(note ? { note } : {}) });
+      }
+    }
+
+    const who = base.name ?? keepId;
+    const result: MergePersonsResult['result'] = firstPass ? 'pending-delete' : changes.length ? 'merged' : 'unchanged';
+    const notes: string[] = [];
+    if (firstPass) {
+      notes.push(
+        `Delete ${toDelete.length === 1 ? 'this thought' : `these ${toDelete.length} thoughts`} in TheBrain (pubkb deletes no thought): ` +
+          `${toDelete.map((t) => `${t.name ?? '?'} (${t.thoughtId})`).join(', ')}. ` +
+          (leftOnOthers.length ? 'First move by hand what leftOnOthers lists, whatever should stay. ' : '') +
+          `Then run merge-persons on ${who} again: it attaches anything left and finishes. Until then, sync warns that several thoughts carry these IDs and links no work to this person.`,
+      );
+    } else if (result === 'merged') notes.push(`${who} carries every ID now: sync finds it by any of them.`);
+    if (missing.length) notes.push(`Not in the brain: ${missing.join(', ')} (deleted already, or a wrong thought ID). Nothing was done with them.`);
+    return {
+      ...base,
+      result,
+      ...(blockOrcid ? { orcid: blockOrcid } : {}),
+      openalex: blockOpenalex,
+      openalexOrcids,
+      changes,
+      ...(firstPass ? { toDelete } : {}),
+      ...(leftOnOthers.length ? { leftOnOthers } : {}),
+      ...(missing.length ? { missing } : {}),
+      warnings,
+      ...(notes.length ? { note: notes.join(' ') } : {}),
+    };
   }
 
   // ---- Link types on the links already there (pubkb links) ------------------------
@@ -868,6 +1192,7 @@ export class BrainWriter {
         await this.#c.createLink(this.#b, { thoughtIdA: id, thoughtIdB: await this.#tag(t), relation: Relation.Parent });
       }
     }
+    const carried: string[] = [];
     for (const u of spec.urls) {
       const ids = found.get(u.url)!;
       if (!ids.includes(id)) {
@@ -876,23 +1201,36 @@ export class BrainWriter {
           warnings.push(`${label}: ${u.url} is on another thought (${ids[0]}) as well`);
           continue;
         }
-        if (await this.#c.addUrl(this.#b, id, u.url, u.name)) {
+        const added = await this.#c.addUrl(this.#b, id, u.url, u.name);
+        if (added === 'elsewhere') {
+          warnings.push(`${label}: ${u.url} wasn't attached: TheBrain says another thought carries it`);
+          continue;
+        }
+        if (added === 'added') {
           if (!changed) changes.push(`${label}: attachment ${u.name}`);
           changed = true;
         }
       }
+      carried.push(u.url);
       this.#entityCache.set(normUrl(u.url), id);
     }
     // The block only follows a new thought or a new identifier: an unchanged person costs no note read.
-    if (changed) await this.#writeBlock(id, entityBlock(spec.block));
+    // Its identifiers are those the thought carries, every one (a merged Person has several OpenAlex IDs).
+    if (changed) {
+      const g = await this.#c.getGraph(this.#b, id);
+      const attachments = [...(g.attachments ?? []), ...carried.map((location) => ({ id: '', sourceId: id, type: 3, location }))];
+      const note = await this.#c.getNoteMarkdown(this.#b, id);
+      const fields = entityFields(spec.block, parseBlock(pubkbBlockOf(note) ?? ''), attachments, OPENALEX_PREFIX[spec.type]);
+      await this.#writeBlock(id, entityBlock(fields), note);
+    }
     return id;
   }
 
   // ---- Notes ---------------------------------------------------------------
 
   /** Rewrites the pubkb block when it differs. Everything below it is left as it was. */
-  async #writeBlock(id: string, block: string): Promise<boolean> {
-    const current = await this.#c.getNoteMarkdown(this.#b, id);
+  async #writeBlock(id: string, block: string, note?: string): Promise<boolean> {
+    const current = note ?? (await this.#c.getNoteMarkdown(this.#b, id));
     const next = withPubkbBlock(current, block);
     if (next === current) return false;
     await this.#c.setNoteMarkdown(this.#b, id, next);
@@ -1220,6 +1558,63 @@ export function orcidsOf(attachments: Attachment[] | undefined): string[] {
     }
   }
   return [...out];
+}
+
+/** The OpenAlex ID letter of each entity type: author, institution, source. */
+const OPENALEX_PREFIX = { Person: 'A', Organization: 'I', Venue: 'S' } as const;
+
+/** The identifiers among a thought's URL attachments, in attachment order: ORCIDs, ROR IDs and OpenAlex IDs (of one letter, if given). */
+export function identifiersOf(attachments: Attachment[] | undefined, openalexPrefix?: string): { orcid: string[]; ror: string[]; openalex: string[] } {
+  const ror = new Set<string>();
+  const openalex = new Set<string>();
+  for (const a of attachments ?? []) {
+    const loc = a.location ?? '';
+    const r = /^(?:https?:\/\/)?ror\.org\/([0-9a-z]{9})\/?$/i.exec(loc);
+    if (r) ror.add(r[1]!.toLowerCase());
+    const o = /^(?:https?:\/\/)?(?:api\.)?openalex\.org\/(?:[a-z]+\/)?([a-z])(\d{1,15})\/?$/i.exec(loc);
+    if (o && (!openalexPrefix || o[1]!.toUpperCase() === openalexPrefix)) openalex.add(`${o[1]!.toUpperCase()}${o[2]}`);
+  }
+  return { orcid: orcidsOf(attachments), ror: [...ror], openalex: [...openalex] };
+}
+
+/** A block value that lists identifiers (`A1, A2`), as a list. */
+export function idList(value: string | undefined): string[] {
+  return [...new Set((value ?? '').split(/[,\s]+/).filter(Boolean))];
+}
+
+/**
+ * An entity's block fields: `spec`'s, with `orcid`, `ror` and `openalex` taken from the identifiers
+ * the thought carries, as comma-separated lists. The order is the current block's, then any new ones,
+ * so a block written by hand or by a merge doesn't churn. While a merge is pending (a `merging` line),
+ * the block's own IDs stay too: they're the merge's claim, attached once the duplicates are gone.
+ * Fields the current block has and `spec` doesn't (`merging`, say) are kept, after spec's.
+ */
+export function entityFields(
+  spec: Record<string, string | undefined>,
+  current: Record<string, string>,
+  attachments: Attachment[] | undefined,
+  openalexPrefix?: string,
+): Record<string, string | undefined> {
+  const carried = identifiersOf(attachments, openalexPrefix);
+  const pending = Boolean(current.merging);
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(spec)) {
+    if (k === 'orcid' || k === 'ror' || k === 'openalex') {
+      const block = idList(current[k]);
+      const have = new Set(carried[k]);
+      const list = [...new Set([...block.filter((x) => pending || have.has(x)), ...carried[k]])];
+      out[k] = list.length ? list.join(', ') : v;
+    } else out[k] = v ?? current[k];
+  }
+  for (const [k, v] of Object.entries(current)) if (!(k in out)) out[k] = v;
+  return out;
+}
+
+/** The note's text below the pubkb block and its separator: the human's part. */
+export function noteBelowBlock(note: string): string {
+  const m = BLOCK.exec(note);
+  const rest = m ? note.slice(m[0].length).replace(/^\s*\n/, '') : note;
+  return rest.replace(SEPARATOR, '').trim();
 }
 
 function entityBlock(fields: Record<string, string | undefined>): string {

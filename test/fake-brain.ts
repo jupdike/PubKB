@@ -1,8 +1,10 @@
 // An in-memory stand-in for TheBrain's local API (v2), covering the endpoints
 // pubkb uses and the behavior the spec documents: creating a tag under an
 // existing name answers that tag; a parent link to a type sets the type; two
-// thoughts have at most one link; a URL already on a thought answers 409; a
-// link type is found by name, ignoring case, or created.
+// thoughts have at most one link; a URL already on a thought answers 409
+// (UrlAlreadyAttached); a URL another thought carries is accepted, as the local
+// API does, unless urlsUniqueBrainWide is set; a link type is found by name,
+// ignoring case, or created.
 
 import { randomUUID } from 'node:crypto';
 import { TheBrainClient } from '../src/core/thebrain.ts';
@@ -45,6 +47,11 @@ export class FakeBrain {
   readonly linkTypes: LT[] = [];
   /** Like a brain whose plan has no link types: anything that names one answers 403. */
   linkTypesUnavailable = false;
+  /**
+   * Like TheBrain's MCP server, not its local API: refuse (409) a URL another thought carries. The
+   * local API accepts it (checked against the running app), so this is off by default.
+   */
+  urlsUniqueBrainWide = false;
   readonly fetch = fakeFetch((url, init) => this.#route(url, init));
   readonly client = new TheBrainClient('http://localhost:11522/api/', 'test-key', this.fetch);
   /**
@@ -69,6 +76,14 @@ export class FakeBrain {
     const id = t.id ?? randomUUID();
     this.thoughts.set(id, { ...t, id });
     return id;
+  }
+
+  /** Deletes a thought with its links, attachments and note, as the human does in the app. */
+  remove(id: string): void {
+    this.thoughts.delete(id);
+    this.notes.delete(id);
+    for (let i = this.links.length - 1; i >= 0; i--) if (this.links[i]!.thoughtIdA === id || this.links[i]!.thoughtIdB === id) this.links.splice(i, 1);
+    for (let i = this.attachments.length - 1; i >= 0; i--) if (this.attachments[i]!.sourceId === id) this.attachments.splice(i, 1);
   }
 
   byName(name: string, kind = 1): T[] {
@@ -184,6 +199,10 @@ export class FakeBrain {
             l.relation = Number(op.value);
             continue;
           }
+          if (op.path === '/direction') {
+            l.direction = Number(op.value);
+            continue;
+          }
           if (op.path !== '/typeId') return json(400, `fake brain: no patch for ${op.path}`);
           if (op.op === 'remove') delete l.typeId;
           else {
@@ -220,7 +239,11 @@ export class FakeBrain {
       if (!this.thoughts.has(a!)) return notFound;
       if (b === 'url') {
         const location = url.searchParams.get('url')!;
-        if (this.attachments.some((x) => x.sourceId === a && x.location && norm(x.location) === norm(location))) return json(409, 'already attached');
+        const same = (x: A) => x.type === 3 && x.location && norm(x.location) === norm(location);
+        const here = this.attachments.find((x) => x.sourceId === a && same(x));
+        if (here) return json(409, { error: 'UrlAlreadyAttached', attachmentId: here.id, message: `The URL ${location} is already attached to this thought.` });
+        const elsewhere = this.urlsUniqueBrainWide && this.attachments.find(same);
+        if (elsewhere) return json(409, { error: 'UrlAlreadyAttached', attachmentId: elsewhere.id, message: `The URL ${location} is already attached to another thought.` });
         this.attachments.push({ id: randomUUID(), sourceId: a!, name: url.searchParams.get('name') ?? '', type: 3, location });
         return new Response(null, { status: 200 });
       }

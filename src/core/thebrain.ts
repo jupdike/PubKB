@@ -78,6 +78,9 @@ export interface Attachment {
 
 export const AttachmentType = { ExternalUrl: 3 } as const;
 
+/** What TheBrainClient.addUrl did. */
+export type AddUrlResult = 'added' | 'present' | 'elsewhere';
+
 export interface ThoughtGraph {
   activeThought: Thought;
   parents?: Thought[];
@@ -226,14 +229,22 @@ export class TheBrainClient {
     return this.#get(`v2/attachments/${enc(brainId)}/by-location?${new URLSearchParams({ location: url, type: '3' })}`);
   }
 
-  /** Adds a URL attachment. False when the thought already has it (HTTP 409). */
-  async addUrl(brainId: string, thoughtId: string, url: string, name: string): Promise<boolean> {
+  /**
+   * Adds a URL attachment: `added`, `present` when this thought already carries it, or `elsewhere`
+   * when the API refused it because another thought does. Checked against the running app (Dec 2026):
+   * the local API answers 409 `UrlAlreadyAttached` ("already attached to this thought") only for the
+   * same thought, scheme ignored, and accepts a URL another thought carries, so `elsewhere` doesn't
+   * happen there. TheBrain's MCP server does refuse that case; a 409 is checked by location, so either
+   * answer is read right.
+   */
+  async addUrl(brainId: string, thoughtId: string, url: string, name: string): Promise<AddUrlResult> {
     try {
       await this.#send('POST', `v2/attachments/${enc(brainId)}/${enc(thoughtId)}/url?${new URLSearchParams({ url, name })}`);
-      return true;
+      return 'added';
     } catch (err) {
-      if (err instanceof HttpError && err.status === 409) return false;
-      throw err;
+      if (!(err instanceof HttpError && err.status === 409)) throw err;
+      const carriers = await this.findByUrl(brainId, url);
+      return carriers.some((a) => a.sourceId === thoughtId) ? 'present' : 'elsewhere';
     }
   }
 
