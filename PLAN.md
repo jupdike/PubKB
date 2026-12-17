@@ -73,6 +73,18 @@ Each phase ends with something that works on its own.
       only when it upgrades a preprint to the published version. The preprint's
       PDF is kept in `ingest/review/`. Anything else (another arXiv revision,
       say) goes to review for the human.
+- [x] **Version tag `Revised`** (not built yet): a fourth Version value, for a
+      PDF its author revised after publication, sometimes under a new title.
+      First case: Tromp's "Functional Bits: Lambda Calculus based Algorithmic
+      Information Theory" (2026), filed under W43882553, his 2007 chapter
+      "Binary Lambda Calculus and Combinatory Logic". It stays one work (one
+      thought per work), and the thought keeps OpenAlex's title.
+      - The meta file records `version: "revised"`, set only on the human's
+        word, as for `reprint`: nothing on page 1 tells a revision from the
+        published version.
+      - A new title goes in `discrepancies` and in the note's pubkb block.
+      - A revised PDF is newer than the published one, so the published PDF
+        isn't an upgrade over it: if one turns up, it goes to review.
 
 - [x] **Link types: `Cites`, `Authored`, `Affiliated`, `Published in`,
       `Same work`.** Until TheBrain's local API had link types (v2/link-types),
