@@ -5,6 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ArxivClient } from './core/arxiv.ts';
 import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
+import { markGarbled, type MarkGarbledResult } from './core/garbled.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { type AuthorCandidatesResult, authorCandidates } from './core/author-candidates.ts';
 import { BrainWriter, type SyncResult } from './core/brain.ts';
@@ -12,7 +13,7 @@ import { type Config, ConfigError, loadConfig } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { type BrainOutcome, ingest, type IngestResult, type NewWork } from './core/ingest.ts';
 import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
-import { listMetaKeys, type PdfVersion, readMeta } from './core/meta.ts';
+import { listMetaKeys, type PdfVersion, readMeta, TRANSCRIBED, type Transcribed } from './core/meta.ts';
 import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
 import { type OpenAlexClient, openAlexClient } from './core/openalex.ts';
 import { TheBrainClient } from './core/thebrain.ts';
@@ -53,13 +54,23 @@ Commands:
                     lists without an author ID (--position when there are
                     several), or anyone by --name. It never decides who the
                     person is and writes nothing.
-  abstract <work> [--text <t> | --file <path|->] [--replace] [--no-brain] [--json]
+  abstract <work> [--text <t> | --file <path|->] [--replace]
+                [--transcribed pages|human] [--no-brain] [--json]
                     Set a work's abstract. Alone: arXiv's, when the work has
                     an arXiv ID (it replaces one clipped from the PDF), else
                     clipped from the PDF again. With --text or --file (- for
                     stdin): an abstract clipped by hand from the work's text,
                     written only if the PDF's text has it word for word.
                     --replace: replace an earlier clipping (never arXiv's).
+                    --transcribed, only for a text layer marked garbled: the
+                    abstract was transcribed from the page images (pages) or
+                    is the human's (human); it needn't be in the text, only
+                    mostly made of its words.
+  garbled <work> [--note <why>] [--clear] [--json]
+                    The human's word that the PDF's text layer is garbled (a
+                    scan with a poor OCR layer): recorded in the meta file
+                    with who and when. Agents then read the page images, and
+                    abstract --transcribed is allowed. --clear: take it off.
   reprint <work> --of <ref> [--no-brain] [--json]
                     Re-file a work already in the library as a reprint of
                     another: its files move to the original's key, and its
@@ -102,6 +113,8 @@ async function main(argv: string[]): Promise<number> {
       return authorCandidatesCommand(args);
     case 'abstract':
       return abstractCommand(args);
+    case 'garbled':
+      return garbledCommand(args);
     case 'init':
       return initCommand(args);
     case 'sync':
@@ -446,6 +459,7 @@ async function abstractCommand(args: string[]): Promise<number> {
   let text: string | undefined;
   let file: string | undefined;
   let replace = false;
+  let transcribed: Transcribed | undefined;
   let asJson = false;
   let toBrain = true;
   for (let i = 0; i < args.length; i++) {
@@ -453,7 +467,14 @@ async function abstractCommand(args: string[]): Promise<number> {
     if (a === '--json') asJson = true;
     else if (a === '--no-brain') toBrain = false;
     else if (a === '--replace') replace = true;
-    else if (a === '--text' || a === '--file') {
+    else if (a === '--transcribed') {
+      const value = args[++i];
+      if (!TRANSCRIBED.includes(value as Transcribed)) {
+        console.error('--transcribed takes pages (from the page images) or human (the human gave it).');
+        return 2;
+      }
+      transcribed = value as Transcribed;
+    } else if (a === '--text' || a === '--file') {
       const value = args[++i];
       if (value === undefined) {
         console.error(a === '--text' ? '--text needs the abstract.' : '--file needs a path, or - for stdin.');
@@ -478,8 +499,8 @@ async function abstractCommand(args: string[]): Promise<number> {
     console.error('Give the abstract once: --text or --file.');
     return 2;
   }
-  if (replace && text === undefined && file === undefined) {
-    console.error('--replace goes with --text or --file.');
+  if ((replace || transcribed) && text === undefined && file === undefined) {
+    console.error(`${replace ? '--replace' : '--transcribed'} goes with --text or --file.`);
     return 2;
   }
   if (file !== undefined) text = file === '-' ? await readStdin() : await readFile(file, 'utf8');
@@ -495,6 +516,7 @@ async function abstractCommand(args: string[]): Promise<number> {
     r = await setAbstract({ ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, work, {
       ...(text !== undefined ? { text } : {}),
       ...(replace ? { replace } : {}),
+      ...(transcribed ? { transcribed } : {}),
     });
   } catch (err) {
     console.error((err as Error).message);
@@ -502,7 +524,12 @@ async function abstractCommand(args: string[]): Promise<number> {
   }
   if (asJson) console.log(JSON.stringify({ ...r, usage: { arxiv: arxiv.usage } }, null, 2));
   else {
-    const from = `${r.source}${r.clippedBy ? ` (clipped by ${r.clippedBy})` : ''}`;
+    const how = r.transcribed
+      ? ` (transcribed: ${r.transcribed}${r.wordsFound !== undefined ? `, ${Math.round(r.wordsFound * 100)}% of its words in the text` : ''})`
+      : r.clippedBy
+        ? ` (clipped by ${r.clippedBy})`
+        : '';
+    const from = `${r.source}${how}`;
     const lines = [
       `${r.result.padEnd(8)} ${r.key}${r.title ? `  "${r.title}"` : ''}`,
       `abstract: ${from}${r.previous ? `, replacing ${r.previous}` : ''}`,
@@ -512,6 +539,51 @@ async function abstractCommand(args: string[]): Promise<number> {
     console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
   }
   return r.brain && 'error' in r.brain ? 1 : 0;
+}
+
+async function garbledCommand(args: string[]): Promise<number> {
+  let work: string | undefined;
+  let note: string | undefined;
+  let clear = false;
+  let asJson = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') asJson = true;
+    else if (a === '--clear') clear = true;
+    else if (a === '--note') {
+      note = args[++i];
+      if (!note) {
+        console.error('--note needs the reason.');
+        return 2;
+      }
+    } else if (a.startsWith('--')) {
+      console.error(`Unknown option: ${a}\n\n${USAGE}`);
+      return 2;
+    } else if (work === undefined) work = a;
+    else {
+      console.error('Name one work.');
+      return 2;
+    }
+  }
+  if (!work) {
+    console.error(`Name the work.\n\n${USAGE}`);
+    return 2;
+  }
+  const config = loadConfig();
+  let r: MarkGarbledResult;
+  try {
+    r = await markGarbled(config.libraryDir, work, { by: 'human', ...(note ? { note } : {}), ...(clear ? { clear } : {}) });
+  } catch (err) {
+    console.error((err as Error).message);
+    return 1;
+  }
+  if (asJson) console.log(JSON.stringify(r, null, 2));
+  else {
+    const g = r.garbled;
+    const state = g ? `text layer marked garbled by the ${g.by}, ${g.at}${g.note ? `: ${g.note}` : ''}` : 'text layer not marked garbled';
+    console.log(`${r.result.padEnd(9)} ${r.key}${r.title ? `  "${r.title}"` : ''}\n          ${state}`);
+  }
+  return 0;
 }
 
 async function readStdin(): Promise<string> {

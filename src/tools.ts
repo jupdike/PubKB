@@ -17,11 +17,12 @@ import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, norm
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { authorCandidates, CandidateError } from './core/author-candidates.ts';
 import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
+import { markGarbled, type MarkGarbledResult } from './core/garbled.ts';
 import { ingest, type NewWork, titleOf } from './core/ingest.ts';
 import { byCitations, frontierCandidates, frontierPool, rankFrontier, stubOf } from './core/fanout.ts';
 import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
 import { libraryPaths } from './core/library.ts';
-import { type PdfVersion, readMeta, type WorkMeta } from './core/meta.ts';
+import { type PdfVersion, readMeta, type Transcribed, type WorkMeta } from './core/meta.ts';
 import type { OpenAccessLocation, OpenAlexClient } from './core/openalex.ts';
 import { isPreprintOnly, shortId, type Work, workFacts } from './core/openalex.ts';
 import type { TheBrainClient } from './core/thebrain.ts';
@@ -50,6 +51,10 @@ export interface ToolContext {
   /** The local API client, or why there isn't one. */
   thebrain: TheBrainClient | string;
 }
+
+/** What pubkb_get and pubkb_read_text say about a text layer the human marked garbled. */
+export const GARBLED_NOTE =
+  "The human marked this PDF's text layer garbled (a poor OCR layer, say): don't trust or quote the text. Read the pages from pdfPath instead.";
 
 export const READ_TEXT_DEFAULT = 20_000;
 export const READ_TEXT_MAX = 100_000;
@@ -174,6 +179,7 @@ export class PubkbTools {
         resolvedBy: w.resolvedBy,
         urls: { ...(w.meta ? { local: this.#localUrls(w.meta) } : {}), public: pub },
         ...(w.meta ? { pdfPath: await this.#pdfPath(w.meta) } : {}),
+        ...(w.meta?.text?.garbled ? { garbled: w.meta.text.garbled, note: GARBLED_NOTE } : {}),
         brain,
         ...(w.meta ? { meta: w.meta } : {}),
       };
@@ -186,7 +192,8 @@ export class PubkbTools {
       const file = w.meta?.abstract?.file;
       if (file) {
         const markdown = (await readFile(path.join(this.#ctx.config.libraryDir, 'data', file), 'utf8')).trim();
-        return { ...head(w), source: w.meta!.abstract!.source, public: w.meta!.abstract!.public ?? false, markdown };
+        const { source, public: isPublic, clippedBy, transcribed } = w.meta!.abstract!;
+        return { ...head(w), source, public: isPublic ?? false, ...(clippedBy ? { clippedBy } : {}), ...(transcribed ? { transcribed } : {}), markdown };
       }
       if (w.ids.arxiv) {
         const entry = await this.#ctx.arxiv.getEntry(w.ids.arxiv);
@@ -221,8 +228,10 @@ export class PubkbTools {
       const limit = a.limit ?? READ_TEXT_DEFAULT;
       const end = Math.min(text.length, offset + limit);
       const pageAt = (i: number) => (text.slice(0, i).match(/\f/g)?.length ?? 0) + 1;
+      const garbled = w.meta.text.garbled;
       return {
         ...head(w),
+        ...(garbled ? { garbled, note: GARBLED_NOTE } : {}),
         offset,
         length: text.length,
         nextOffset: end < text.length ? end : null,
@@ -446,7 +455,7 @@ export class PubkbTools {
     );
   }
 
-  async setAbstract(a: { work: string; text?: string; replace?: boolean }) {
+  async setAbstract(a: { work: string; text?: string; replace?: boolean; transcribed?: Transcribed }) {
     return this.#serial(() =>
       this.#metered(async () => {
         const w = await this.#resolve(a.work);
@@ -457,7 +466,11 @@ export class PubkbTools {
           r = await setAbstract(
             { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
             w.key,
-            { ...(a.text !== undefined ? { text: a.text } : {}), ...(a.replace ? { replace: true } : {}) },
+            {
+              ...(a.text !== undefined ? { text: a.text } : {}),
+              ...(a.replace ? { replace: true } : {}),
+              ...(a.transcribed ? { transcribed: a.transcribed } : {}),
+            },
           );
         } catch (err) {
           if (isUnreachable(err)) throw err;
@@ -468,6 +481,23 @@ export class PubkbTools {
           ...(r.brain && 'thoughtId' in r.brain ? { thoughtId: r.brain.thoughtId } : {}),
           ...(typeof writer === 'string' ? { brain: `not written: ${writer}. Run pubkb sync once it's fixed.` } : {}),
         };
+      }),
+    );
+  }
+
+  /** Only on the human's word: never on the agent's own reading of the text. Writes the meta file, not the brain. */
+  async markGarbled(a: { work: string; note?: string; clear?: boolean }) {
+    return this.#serial(() =>
+      this.#metered(async () => {
+        const w = await this.#resolve(a.work);
+        if (!w.key) throw new ToolError(`${a.work} isn't in the library (a stub has no PDF), so it has no text layer to mark.`);
+        let r: MarkGarbledResult;
+        try {
+          r = await markGarbled(this.#ctx.config.libraryDir, w.key, { by: 'agent', ...(a.note ? { note: a.note } : {}), ...(a.clear ? { clear: true } : {}) });
+        } catch (err) {
+          throw new ToolError((err as Error).message);
+        }
+        return { ...r, ...(w.thoughtId ? { thoughtId: w.thoughtId } : {}) };
       }),
     );
   }

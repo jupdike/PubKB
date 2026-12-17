@@ -33,6 +33,7 @@ before(async () => {
       { position: 1, name: 'A. First' },
     ],
     venue: { name: 'Journal of Tests' },
+    text: { file: 'text/W100.txt', status: 'ok', garbled: { at: '2026-12-17T10:00:00.000Z', by: 'human', note: 'poor <OCR>' } },
   });
   await writeFile(p.pdf('W100'), makePdf({ pages: [['Synthetic paper']] }));
   await writeFile(p.text('W100'), 'Synthetic paper\n');
@@ -86,6 +87,7 @@ test('the work page shows the metadata, escaped, with links to what exists', asy
   assert.match(html, /href="https:\/\/doi\.org\/10\.1000\/a%3Cb%3E"/);
   assert.match(html, /href="https:\/\/arxiv\.org\/abs\/math\/0211159"/);
   assert.match(html, /href="\/w\/W100\/pdf"/);
+  assert.match(html, /<th>Text<\/th><td>garbled, on the human's word \(2026-12-17: poor &#60;OCR&#62;\): read the PDF<\/td>/);
 
   const sparse = await (await get('/w/W200')).text();
   assert.match(sparse, /PDF: none/);

@@ -15,6 +15,7 @@ import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
 import { CANDIDATES_DEFAULT, CANDIDATES_MAX, TOP_WORKS_DEFAULT, TOP_WORKS_MAX } from './core/author-candidates.ts';
 import { MAX_PER_PAGE, OpenAlexKeyMissingError, openAlexClient } from './core/openalex.ts';
 import { TheBrainClient } from './core/thebrain.ts';
+import { TRANSCRIBED } from './core/meta.ts';
 import { WorkRefError } from './core/works.ts';
 import {
   brainMessage,
@@ -69,7 +70,9 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'pubkb_get',
-    description: "A work's meta file (library works), status, tags, link counts in the brain, local and public URLs, and pdfPath.",
+    description:
+      "A work's meta file (library works), status, tags, link counts in the brain, local and public URLs, and pdfPath. " +
+      "garbled (with a note) when the human marked the PDF's text layer garbled: then read its pages from pdfPath, not its text.",
     inputSchema: { type: 'object', properties: { work: WORK }, required: ['work'] },
     readOnly: true,
     run: (t, a) => t.get(a as { work: string }),
@@ -85,7 +88,8 @@ export const TOOLS: ToolDef[] = [
     name: 'pubkb_read_text',
     description:
       'A chunk of the extracted text (pdftotext -layout; pages are separated by form feeds), with nextOffset for the next chunk and pdfPath. ' +
-      "When the math must be read accurately, read the PDF's pages from pdfPath instead.",
+      "When the math must be read accurately, read the PDF's pages from pdfPath instead. garbled (with a note) when the human marked " +
+      'the text layer garbled: the text is still returned, but read and quote the pages from pdfPath instead.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -200,18 +204,45 @@ export const TOOLS: ToolDef[] = [
       'when the work has an arXiv ID (it replaces one clipped from the PDF), else the clipper runs again on the PDF. With text: an ' +
       "abstract you clipped from the work's extracted text (pubkb_read_text), copied word for word: it is written only if it is in the " +
       "PDF's text (case, spacing, punctuation and line-break hyphens aside), filed as source pdf, clippedBy hand, never public. Never " +
-      'replaces arXiv\'s abstract; replaces an earlier clipping only with replace. Result added, replaced or unchanged.',
+      'replaces arXiv\'s abstract; replaces an earlier clipping only with replace. Result added, replaced or unchanged. ' +
+      'Only when the human has marked the text layer garbled (pubkb_get or pubkb_read_text say garbled): text with transcribed, ' +
+      "pages if you transcribed it from the PDF's page images (pdfPath), as printed, or human if the human gave it to you. It is " +
+      'filed as transcribed, not clipped, after a weak check (most of its words must be on the first pages). Never paraphrase or fill gaps.',
     inputSchema: {
       type: 'object',
       properties: {
         work: WORK,
         text: { type: 'string', description: 'The abstract, copied from the extracted text. Separate paragraphs with a blank line.' },
         replace: { type: 'boolean', description: 'With text: replace an abstract already clipped from the PDF.' },
+        transcribed: {
+          type: 'string',
+          enum: [...TRANSCRIBED],
+          description: "With text, only for a garbled text layer: pages (you read it from the PDF's pages) or human (the human gave it).",
+        },
       },
       required: ['work'],
     },
     readOnly: false,
-    run: (t, a) => t.setAbstract(a as { work: string; text?: string; replace?: boolean }),
+    run: (t, a) => t.setAbstract(a as Parameters<PubkbTools['setAbstract']>[0]),
+  },
+  {
+    name: 'pubkb_mark_garbled',
+    description:
+      "Mark a work's PDF text layer garbled (a scan with a poor OCR layer, say), or with clear, take the mark off. ONLY ON THE HUMAN'S " +
+      'WORD: never on your own judgment of the text, however bad it looks; ask the human first. Recorded in the meta file with who and ' +
+      'when (and the note); the brain is unchanged. Afterwards pubkb_get and pubkb_read_text report it, the clipper leaves the text ' +
+      'alone, and pubkb_set_abstract takes an abstract transcribed from the pages. Result marked, cleared or unchanged.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        work: WORK,
+        note: { type: 'string', description: "The human's reason, in brief (\"a scan; the OCR layer misreads the math\")." },
+        clear: { type: 'boolean', description: 'Take the mark off (on the human\'s word too).' },
+      },
+      required: ['work'],
+    },
+    readOnly: false,
+    run: (t, a) => t.markGarbled(a as Parameters<PubkbTools['markGarbled']>[0]),
   },
   {
     name: 'pubkb_add_authors',

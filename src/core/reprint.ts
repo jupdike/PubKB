@@ -97,8 +97,15 @@ async function refile(ctx: IngestContext, workRef: string, originalRef: string):
     poppler: meta.text?.poppler,
     abstract:
       meta.abstract?.file && meta.abstract.source
-        ? { source: meta.abstract.source as 'arxiv' | 'pdf', public: Boolean(meta.abstract.public), ...(meta.abstract.clippedBy ? { clippedBy: meta.abstract.clippedBy } : {}) }
+        ? {
+            source: meta.abstract.source as 'arxiv' | 'pdf',
+            public: Boolean(meta.abstract.public),
+            ...(meta.abstract.clippedBy ? { clippedBy: meta.abstract.clippedBy } : {}),
+            ...(meta.abstract.transcribed ? { transcribed: meta.abstract.transcribed } : {}),
+          }
         : undefined,
+    // The same PDF, re-filed: the human's word about its text layer still holds.
+    ...(meta.text?.garbled ? { textGarbled: meta.text.garbled } : {}),
     brain: meta.brain,
   });
 

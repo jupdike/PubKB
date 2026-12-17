@@ -187,6 +187,24 @@ Each phase ends with something that works on its own.
       `clippedBy: "hand"`, never public, never over arXiv's, over an earlier
       clipping only with `replace`. The clipper itself is unchanged: a heading-less
       block is too easy to misjudge (DATA-MODEL.md, "Abstracts after ingest").
+- [x] **A garbled text layer, on the human's word; transcribed abstracts.**
+      First case: W2092727913 (Asperti & Mairson, POPL 1998), a scan whose
+      OCR layer reads "L&y's" for Lévy's and "/%rekction" for β-reduction.
+      pdftotext calls it `ok`, the clipper filed a garbled abstract, and the
+      word-for-word rule refused a clean one. `pubkb garbled` /
+      `pubkb_mark_garbled` records the human's word in the meta file
+      (`text.garbled`: when, who recorded it, a note), reversibly and without
+      touching the brain; an agent never marks it on its own judgment. While
+      marked, `pubkb_get` and `pubkb_read_text` tell agents to read the page
+      images, the clipper leaves the text alone, and `pubkb abstract
+      --transcribed pages|human` files an abstract that isn't in the text as
+      `transcribed` (never `clippedBy`), never public, over a clipping only
+      with `replace`. A weak check stays: 75% of its distinct words (four
+      letters or more) must be on pages 1–3. On W2092727913 a clean
+      transcription scored 0.97, another paper's abstract from the same field
+      0.48: it catches the wrong paper, not a paraphrase. A replacement PDF
+      drops the mark (it was about the old text layer); a reprint re-filing
+      keeps it (DATA-MODEL.md, "A garbled text layer").
 
 - [x] **Author candidates: read-only, for the human to choose.** OpenAlex
       can list an author with `author.id` null (first case: Xavier Leroy on
@@ -206,6 +224,15 @@ Each phase ends with something that works on its own.
       with no ORCID. That's exactly why the human has to choose.
 
 ## Open decisions
+
+- [ ] **Re-OCR a garbled scan.** Out of scope for the garbled mark: pubkb
+      only records the human's word and works around the text. Running OCR
+      again (ocrmypdf with `--force-ocr`, say) would replace the text layer;
+      open are where the new PDF goes (it's a different file, so a new
+      SHA-256), whether `pdf.sha256` keeps the original's, and whether the
+      mark comes off by itself. Also for a PDF pdftotext found no text in at
+      all (`status: "unavailable"`), which can't be marked, so an abstract
+      transcribed from its pages can't be filed yet either.
 
 - [ ] **Translations.** First case: W1953389930, a Russian translation (on
       arXiv, by the translator) of chapter 7 of Fernández, *Models of

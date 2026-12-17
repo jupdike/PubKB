@@ -13,6 +13,21 @@ import { libraryPaths } from './library.ts';
 export type PdfVersion = 'preprint' | 'published' | 'reprint' | 'techreport';
 export const PDF_VERSIONS: readonly PdfVersion[] = ['preprint', 'published', 'reprint', 'techreport'];
 
+/**
+ * The human's word that a work's text layer is garbled (DATA-MODEL.md, "A garbled text layer"). `by` is who
+ * recorded it: the human, at the shell (`pubkb garbled`), or an agent through MCP, which may only on the
+ * human's word. `at` is when (ISO 8601); `note`, the human's reason.
+ */
+export interface GarbledMark {
+  at: string;
+  by: 'human' | 'agent';
+  note?: string;
+}
+
+/** Where an abstract that isn't in a garbled text layer came from: the page images (an agent), or the human. */
+export type Transcribed = 'pages' | 'human';
+export const TRANSCRIBED: readonly Transcribed[] = ['pages', 'human'];
+
 export interface WorkMeta {
   key: string;
   aliases?: string[];
@@ -37,9 +52,14 @@ export interface WorkMeta {
   venue?: { openalex?: string; name?: string; type?: string; issn_l?: string };
   references?: string[];
   pdf?: { file?: string; sha256?: string; source?: string; addedAt?: string; pages?: number };
-  text?: { file?: string; status?: 'ok' | 'unavailable'; tool?: string; poppler?: string };
-  /** `clippedBy: 'hand'`: clipped by the human or an agent (`pubkb abstract` with text), not by pubkb. */
-  abstract?: { file?: string; source?: string; public?: boolean; clippedBy?: 'hand' };
+  /** `garbled`: the human's word that the text layer is there but wrong (a scan's poor OCR, say). */
+  text?: { file?: string; status?: 'ok' | 'unavailable'; tool?: string; poppler?: string; garbled?: GarbledMark };
+  /**
+   * `clippedBy: 'hand'`: clipped by the human or an agent (`pubkb abstract` with text), not by pubkb, and
+   * found in the text word for word. `transcribed`: not in the text, whose layer is marked garbled: an agent
+   * transcribed it from the PDF's page images (`pages`), or the human gave it (`human`).
+   */
+  abstract?: { file?: string; source?: string; public?: boolean; clippedBy?: 'hand'; transcribed?: Transcribed };
   brain?: { thoughtId?: string };
   discrepancies?: string[];
 }

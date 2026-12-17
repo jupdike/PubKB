@@ -140,6 +140,10 @@ pubkb authors hal-00637048 --author 0000-0002-1825-0097
 pubkb abstract W2591995922        # arXiv's abstract, after a timeout at ingest
 pubkb abstract W2254465216 --file clip.txt
                                   # an abstract clipped by hand, checked against the PDF
+pubkb garbled W2092727913 --note "scan; poor OCR layer"
+                                  # your word that a PDF's text layer is garbled
+pubkb abstract W2092727913 --file clean.txt --transcribed human --replace
+                                  # then an abstract that isn't in that text
 pubkb ingest --no-brain           # the library only; pubkb sync writes the brain later
 ```
 

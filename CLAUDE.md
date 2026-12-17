@@ -50,6 +50,11 @@ All of these share `src/core/`.
 - `pubkb abstract <work> [--text <t> | --file <path>] [--replace]` — sets a
   work's abstract after ingest: arXiv's, or a clipping by hand checked against
   the PDF's text (DATA-MODEL.md, "Abstracts after ingest").
+- `pubkb garbled <work> [--note <why>] [--clear]` — the human's word that a
+  PDF's text layer is garbled (a scan's poor OCR layer), recorded in the meta
+  file with who and when; `--clear` takes it off (DATA-MODEL.md, "A garbled
+  text layer"). Then `pubkb abstract --transcribed pages|human` takes an
+  abstract that isn't in that text.
 - `pubkb reprint <work> --of <original>` — re-files a work as a reprint of
   another, under the original's key (DATA-MODEL.md, "Reprints").
 - `pubkb doctor` — checks that the library and the brain agree, and reports
@@ -124,6 +129,8 @@ All of these share `src/core/`.
 | "Expand the references of X" | `pubkb_expand_references`: a preview first; `write: true` (with `only`) once the human picks |
 | "What should I read next?" | `pubkb_frontier` (read-only; it needs no stubs) |
 | "X has no abstract" / "arXiv timed out for X" | `pubkb_set_abstract` with no text (arXiv's, if X has an arXiv ID). If that can't, read the text and pass the abstract word for word as `text`; never paraphrase or fill gaps |
+| "X's text is garbled" (a scan's OCR layer) | `pubkb_mark_garbled`, only on the human's word: never because the text looks bad to you (say so and ask). Then read X's pages from `pdfPath`, not its text |
+| "Fix X's abstract" when X's text is marked garbled | Transcribe the abstract from the page images (`pdfPath`) exactly as printed, and `pubkb_set_abstract` with `text`, `transcribed: "pages"` (`"human"` if the human gave it) and `replace` over a clipping. Never paraphrase or fill gaps |
 | "Read X's abstract / paper" | `pubkb_read_abstract` / `pubkb_read_text` (or open the PDF path directly) |
 
 ## Commits

@@ -160,7 +160,14 @@ async function workPage(libraryDir: string, key: string): Promise<string> {
     ['OpenAlex', urls.openalex && link(urls.openalex, meta.ids!.openalex!)],
     ['HAL', urls.hal && link(urls.hal, meta.ids!.hal!)],
     ['Also known as', meta.aliases?.length ? meta.aliases.map((a) => `<code>${esc(a)}</code>`).join(', ') : undefined],
-    ['Text', meta.text?.status === 'unavailable' ? 'unavailable (no usable text layer: scanned, or undecodable fonts)' : undefined],
+    [
+      'Text',
+      meta.text?.status === 'unavailable'
+        ? 'unavailable (no usable text layer: scanned, or undecodable fonts)'
+        : meta.text?.garbled
+          ? `garbled, on the human's word (${esc(meta.text.garbled.at.slice(0, 10))}${meta.text.garbled.note ? `: ${esc(meta.text.garbled.note)}` : ''}): read the PDF`
+          : undefined,
+    ],
   ];
   const table = rows
     .filter((r): r is [string, string] => Boolean(r[1]))

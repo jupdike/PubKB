@@ -37,7 +37,7 @@ import {
 import { normalizeArxiv, normalizeDoi, normalizeOrcid, normalizeTitle, parseHal, parseWorkRef } from './ids.ts';
 import { libraryPaths } from './library.ts';
 import { AUTHORS_FROM, type MetaAuthor, resolveAuthors } from './authors.ts';
-import { AliasIndex, listMetaKeys, mintPkbKey, type PdfVersion, readMeta, type WorkMeta, writeMeta } from './meta.ts';
+import { AliasIndex, type GarbledMark, listMetaKeys, mintPkbKey, type PdfVersion, readMeta, type Transcribed, type WorkMeta, writeMeta } from './meta.ts';
 import { isPreprintOnly, type OpenAlexClient, sharesAuthor, shortId, type Work } from './openalex.ts';
 import type { SyncResult } from './brain.ts';
 import { extractText, type PdfInfo, pdfInfo, popplerVersion } from './pdftotext.ts';
@@ -306,15 +306,29 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     const clipped = clipAbstract(readingPages.slice(0, 2).join('\n')) ?? clipAbstract(layoutPages.slice(0, 2).join('\n'));
     if (clipped) abstract = { text: clipped, source: 'pdf' };
   }
-  // A PDF that replaces another keeps the abstract clipped by hand from it, when nothing better was found.
+  // A PDF that replaces another keeps the abstract set by hand for it (clipped, or transcribed from the
+  // pages of a garbled text layer), when nothing better was found.
   let clippedBy: 'hand' | undefined;
-  if (!abstract && previous?.abstract?.clippedBy === 'hand' && previous.abstract.file) {
+  let transcribed: Transcribed | undefined;
+  const handSet = previous?.abstract?.clippedBy === 'hand' || previous?.abstract?.transcribed;
+  if (!abstract && handSet && previous?.abstract?.file) {
     const kept = (await readFile(paths.abstract(key), 'utf8').catch(() => '')).trim();
     if (kept) {
       abstract = { text: kept, source: 'pdf' };
-      clippedBy = 'hand';
-      warnings.push('No abstract found in this PDF; the one clipped by hand from the PDF it replaced is kept.');
+      if (previous.abstract.transcribed) {
+        transcribed = previous.abstract.transcribed;
+        warnings.push(
+          `No abstract found in this PDF; the one ${transcribed === 'human' ? 'the human gave' : 'transcribed from the pages of'} the PDF it replaced is kept.`,
+        );
+      } else {
+        clippedBy = 'hand';
+        warnings.push('No abstract found in this PDF; the one clipped by hand from the PDF it replaced is kept.');
+      }
     }
+  }
+  // The human's garbled mark was about the old PDF's text layer, not this one's.
+  if (previous?.text?.garbled) {
+    warnings.push("The human had marked the replaced PDF's text layer garbled; this PDF's text isn't marked. Mark it too if it's garbled as well.");
   }
 
   // 7. Meta.
@@ -334,7 +348,12 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     text: usable ? 'ok' : 'unavailable',
     textTool: ctx.textExtraction,
     poppler,
-    abstract: abstract && { source: abstract.source, public: abstract.source === 'arxiv' && ctx.publicAbstracts === 'arxiv-cc0', ...(clippedBy ? { clippedBy } : {}) },
+    abstract: abstract && {
+      source: abstract.source,
+      public: abstract.source === 'arxiv' && ctx.publicAbstracts === 'arxiv-cc0',
+      ...(clippedBy ? { clippedBy } : {}),
+      ...(transcribed ? { transcribed } : {}),
+    },
     brain: previous?.brain,
   });
 
@@ -646,7 +665,9 @@ interface MetaInput {
   text: 'ok' | 'unavailable';
   textTool: string;
   poppler?: string;
-  abstract?: { source: 'arxiv' | 'pdf'; public: boolean; clippedBy?: 'hand' };
+  abstract?: { source: 'arxiv' | 'pdf'; public: boolean; clippedBy?: 'hand'; transcribed?: Transcribed };
+  /** The human's garbled mark on the text layer, kept only when the PDF stays the same one (a reprint re-filed). */
+  textGarbled?: GarbledMark;
   brain?: WorkMeta['brain'];
 }
 
@@ -709,6 +730,7 @@ export function buildMeta(m: MetaInput): WorkMeta {
       status: m.text,
       tool: m.textTool,
       ...(m.poppler ? { poppler: m.poppler } : {}),
+      ...(m.textGarbled && m.text === 'ok' ? { garbled: m.textGarbled } : {}),
     },
     ...(m.abstract ? { abstract: { file: file('abstract', 'md'), ...m.abstract } } : {}),
     ...(m.brain ? { brain: m.brain } : {}),

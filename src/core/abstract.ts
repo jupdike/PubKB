@@ -7,6 +7,10 @@
 // - With text: an abstract clipped by hand (the human, or an agent reading the extracted text). It's
 //   written only when it is in the PDF's text word for word (CLAUDE.md, rule 6: nothing made up), and it
 //   is never public. It never replaces arXiv's abstract, and replaces an earlier clipping only when asked.
+// - With text and `transcribed`, for a work whose text layer the human marked garbled (src/core/garbled.ts):
+//   an abstract an agent transcribed from the page images, or the human gave. The text can't have it word
+//   for word, so it's filed as transcribed, not clipped, after a weak check: most of its words must be on
+//   the first pages (TRANSCRIBED_SHARE), which catches another paper's abstract but not a paraphrase.
 //
 // Order of writes: data/abstract/<key>.md, then the meta file (the commit point), then the brain.
 
@@ -16,13 +20,19 @@ import { clipAbstract, splitPages, withoutStampLines } from './identify.ts';
 import { normalizeArxiv, normalizeDoi, normalizeHal } from './ids.ts';
 import type { BrainOutcome, IngestContext } from './ingest.ts';
 import { libraryPaths } from './library.ts';
-import { AliasIndex, isWorkKey, listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
+import { AliasIndex, isWorkKey, listMetaKeys, readMeta, type Transcribed, type WorkMeta, writeMeta } from './meta.ts';
 import { extractText } from './pdftotext.ts';
 
 export const MIN_ABSTRACT = 50;
 export const MAX_ABSTRACT = 5000;
 /** Pages of the PDF a hand-clipped abstract is looked for on, in reading order. */
 const CHECK_PAGES = 3;
+/**
+ * A transcribed abstract's distinct words of four letters or more that must be words of the first pages'
+ * text. On a real scan (W2092727913) a clean transcription scored 0.97, another abstract from the same
+ * field 0.48, and an unrelated one 0.09; the margin below 0.97 is for OCR worse than that scan's.
+ */
+export const TRANSCRIBED_SHARE = 0.75;
 
 export type AbstractSource = 'arxiv' | 'pdf';
 
@@ -32,8 +42,12 @@ export type SetAbstractResult = {
   key: string;
   title?: string;
   source: AbstractSource;
-  /** `hand` when the text was given; absent when pubkb clipped it or arXiv gave it. */
+  /** `hand` when the text was given and found in the text; absent when pubkb clipped it or arXiv gave it. */
   clippedBy?: 'hand';
+  /** When the text was given for a garbled text layer: transcribed from the page images, or the human's. */
+  transcribed?: Transcribed;
+  /** With `transcribed`, when it was checked: the share of its words found on the first pages. */
+  wordsFound?: number;
   /** The source of the abstract this one replaced. */
   previous?: AbstractSource;
   abstract: string;
@@ -46,6 +60,12 @@ export interface SetAbstractOptions {
   text?: string;
   /** With text: replace an abstract already clipped from the PDF. Never arXiv's. */
   replace?: boolean;
+  /**
+   * With text, only for a work whose text layer the human marked garbled: where the text came from, the
+   * page images (`pages`, an agent reading the PDF) or the human (`human`). It needn't be in the text word
+   * for word, only mostly made of its words.
+   */
+  transcribed?: Transcribed;
 }
 
 /**
@@ -62,7 +82,17 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
   const warnings: string[] = [];
   const head = { key, ...(meta.title ? { title: meta.title } : {}) };
 
-  let next: { text: string; source: AbstractSource; clippedBy?: 'hand' };
+  const garbled = meta.text?.garbled;
+  if (opts.transcribed !== undefined && opts.text === undefined) throw new Error('transcribed goes with text: the abstract transcribed. Nothing was changed.');
+  if (opts.transcribed !== undefined && !garbled) {
+    throw new Error(
+      `transcribed is only for a work whose text layer the human marked garbled, and ${key}'s isn't. ` +
+        `Copy the abstract from its text (pubkb_read_text) and leave transcribed out. Nothing was changed.`,
+    );
+  }
+
+  let next: { text: string; source: AbstractSource; clippedBy?: 'hand'; transcribed?: Transcribed };
+  let wordsFound: number | undefined;
   if (opts.text !== undefined) {
     const text = tidy(opts.text);
     if (text.length < MIN_ABSTRACT) throw new Error(`That abstract is ${text.length} characters; an abstract has at least ${MIN_ABSTRACT}.`);
@@ -71,22 +101,39 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
       throw new Error(`${key} has arXiv's abstract, which a clipping never replaces. Nothing was changed.`);
     }
     if (current && text === currentText) {
-      return finish(ctx, { result: 'unchanged', ...head, source: current, ...clipped(meta), abstract: currentText, warnings });
+      return finish(ctx, { result: 'unchanged', ...head, source: current, ...byHand(meta), abstract: currentText, warnings });
     }
     if (current && !opts.replace) {
-      throw new Error(`${key} already has an abstract clipped from the PDF. Pass replace to replace it. Nothing was changed.`);
+      throw new Error(`${key} already has an abstract from the PDF (clipped or transcribed). Pass replace to replace it. Nothing was changed.`);
     }
     if (meta.text?.status !== 'ok' || !meta.pdf?.file) {
       throw new Error(`${key} has no usable text, so a clipping can't be checked against the PDF. Nothing was changed.`);
     }
-    if (!(await inPdf(ctx, key, text))) {
-      throw new Error(
-        `That abstract isn't in ${key}'s text word for word (case, spacing, punctuation and line-break hyphens aside). ` +
-          `Copy it from the extracted text (pubkb_read_text, or data/text/${key}.txt). Nothing was changed.`,
-      );
+    if (opts.transcribed) {
+      const share = await wordShare(ctx, key, text);
+      if (share.of === 0) throw new Error(`That abstract has no words of four letters or more to check against ${key}'s pages. Nothing was changed.`);
+      wordsFound = Math.round((share.found / share.of) * 100) / 100;
+      if (share.found / share.of < TRANSCRIBED_SHARE) {
+        throw new Error(
+          `Only ${share.found} of that abstract's ${share.of} words (of four letters or more) are on ${key}'s first ${CHECK_PAGES} pages, ` +
+            `even garbled as they are; a transcription of its abstract has at least ${Math.round(TRANSCRIBED_SHARE * 100)}%. ` +
+            `Is it this paper's abstract, transcribed as printed (pdfPath)? Nothing was changed.`,
+        );
+      }
+      next = { text, source: 'pdf', transcribed: opts.transcribed };
+    } else {
+      if (!(await inPdf(ctx, key, text))) {
+        throw new Error(
+          `That abstract isn't in ${key}'s text word for word (case, spacing, punctuation and line-break hyphens aside). ` +
+            (garbled
+              ? `The human marked ${key}'s text layer garbled: if the abstract was transcribed from the page images or given by ` +
+                `the human, say so with transcribed (pages or human). Nothing was changed.`
+              : `Copy it from the extracted text (pubkb_read_text, or data/text/${key}.txt). Nothing was changed.`),
+        );
+      }
+      next = { text, source: 'pdf', clippedBy: 'hand' };
     }
     if (meta.ids?.arxiv) warnings.push(`${key} has an arXiv ID (${meta.ids.arxiv}): without text, pubkb abstract would take arXiv's abstract instead.`);
-    next = { text, source: 'pdf', clippedBy: 'hand' };
   } else if (meta.ids?.arxiv) {
     if (current === 'arxiv') return finish(ctx, { result: 'unchanged', ...head, source: 'arxiv', abstract: currentText, warnings });
     const entry = await ctx.arxiv.getEntry(meta.ids.arxiv);
@@ -94,7 +141,13 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
     if (!entry.summary.trim()) throw new Error(`arXiv has no abstract for ${meta.ids.arxiv}. Nothing was changed.`);
     next = { text: entry.summary.trim(), source: 'arxiv' };
   } else {
-    if (current) return finish(ctx, { result: 'unchanged', ...head, source: current, ...clipped(meta), abstract: currentText, warnings });
+    if (current) return finish(ctx, { result: 'unchanged', ...head, source: current, ...byHand(meta), abstract: currentText, warnings });
+    if (garbled) {
+      throw new Error(
+        `The human marked ${key}'s text layer garbled, so pubkb won't clip an abstract from it, and it has no arXiv ID. ` +
+          `Read the abstract from the PDF's pages (pdfPath) and pass it as text, with transcribed: pages. Nothing was changed.`,
+      );
+    }
     const text = await clipFromPdf(ctx, key, meta);
     if (!text) {
       throw new Error(
@@ -109,7 +162,13 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
   const isPublic = next.source === 'arxiv' && ctx.publicAbstracts === 'arxiv-cc0';
   const updated: WorkMeta = {
     ...meta,
-    abstract: { file: `abstract/${key}.md`, source: next.source, public: isPublic, ...(next.clippedBy ? { clippedBy: next.clippedBy } : {}) },
+    abstract: {
+      file: `abstract/${key}.md`,
+      source: next.source,
+      public: isPublic,
+      ...(next.clippedBy ? { clippedBy: next.clippedBy } : {}),
+      ...(next.transcribed ? { transcribed: next.transcribed } : {}),
+    },
   };
   await writeMeta(lib, updated);
   return finish(ctx, {
@@ -117,6 +176,8 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
     ...head,
     source: next.source,
     ...(next.clippedBy ? { clippedBy: next.clippedBy } : {}),
+    ...(next.transcribed ? { transcribed: next.transcribed } : {}),
+    ...(wordsFound !== undefined ? { wordsFound } : {}),
     ...(current ? { previous: current } : {}),
     abstract: next.text,
     warnings,
@@ -134,7 +195,11 @@ async function finish(ctx: IngestContext, r: SetAbstractResult): Promise<SetAbst
   return r;
 }
 
-const clipped = (meta: WorkMeta): { clippedBy?: 'hand' } => (meta.abstract?.clippedBy === 'hand' ? { clippedBy: 'hand' } : {});
+/** How an abstract already filed was set by hand, if it was. */
+const byHand = (meta: WorkMeta): { clippedBy?: 'hand'; transcribed?: Transcribed } => ({
+  ...(meta.abstract?.clippedBy === 'hand' ? { clippedBy: 'hand' as const } : {}),
+  ...(meta.abstract?.transcribed ? { transcribed: meta.abstract.transcribed } : {}),
+});
 
 /** Paragraphs separated by one blank line, each on one line, with no space at either end. */
 export function tidy(text: string): string {
@@ -162,6 +227,30 @@ async function inPdf(ctx: IngestContext, key: string, abstract: string): Promise
   if (letters(withoutStampLines(stored)).includes(want)) return true;
   const reading = await extractText('pdftotext', paths.pdf(key), '-', { first: 1, last: CHECK_PAGES });
   return letters(withoutStampLines(reading)).includes(want);
+}
+
+/** Words of a text, compatibility-normalized and lower case, with words split across lines by a hyphen joined. */
+export function wordsOf(text: string): string[] {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/-[ \t]*\n\s*/g, '')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+}
+
+/**
+ * How many of `abstract`'s distinct words of four letters or more are words of the work's first pages: the
+ * stored text's (pdftotext's configured mode) and in reading order, which joins words hyphenated across
+ * the lines of a column. Whole words, not substrings, and only the first pages, where the abstract is.
+ */
+async function wordShare(ctx: IngestContext, key: string, abstract: string): Promise<{ found: number; of: number }> {
+  const paths = libraryPaths(ctx.libraryDir);
+  const stored = (await readFile(paths.text(key), 'utf8').catch(() => '')).split('\f').slice(0, CHECK_PAGES).join('\n');
+  const reading = await extractText('pdftotext', paths.pdf(key), '-', { first: 1, last: CHECK_PAGES });
+  const have = new Set([...wordsOf(stored), ...wordsOf(reading)]);
+  const want = [...new Set(wordsOf(abstract).filter((w) => [...w].length >= 4))];
+  return { found: want.filter((w) => have.has(w)).length, of: want.length };
 }
 
 /** The clipper, as ingest runs it: pages 1–2 in reading order, then in the stored text's layout. */

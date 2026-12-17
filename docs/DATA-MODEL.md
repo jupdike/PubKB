@@ -164,11 +164,17 @@ Fields worth explaining:
 - `text`: has no `file`, and `status` is `"unavailable"`, when pdftotext
   found no usable text layer: a scanned PDF, or fonts it can't decode
   (the text is letters that don't form words). There's no OCR.
+- `text.garbled`: `{ "at": "<ISO 8601>", "by": "human" | "agent", "note":
+  "…" }`, only on the human's word that the text layer is there but wrong (a
+  scan's poor OCR layer). `by` is who recorded it: the human at the shell, or
+  an agent through MCP on the human's say-so. See "A garbled text layer".
 - `abstract.source`: `arxiv` when the work has an arXiv ID, otherwise `pdf`
   (clipped from the text). `public` is true only for `arxiv` under
   `publicAbstracts: "arxiv-cc0"`. `clippedBy: "hand"` marks a `pdf` abstract
-  clipped by the human or an agent rather than by pubkb (see "Abstracts after
-  ingest").
+  clipped by the human or an agent rather than by pubkb, and found in the text
+  word for word. `transcribed` marks one that isn't in a garbled text layer:
+  `"pages"` when an agent transcribed it from the PDF's page images,
+  `"human"` when the human gave it (see "Abstracts after ingest").
 - `venue`: the primary location's source, or a published location's, or the
   source of the location that carries the work's own DOI (OpenAlex doesn't
   always mark that one published). Never a repository such as arXiv.
@@ -366,10 +372,59 @@ warning), and the clipper needs an "Abstract" heading, which some papers
   arXiv's margin stamp are dropped. It is filed with `source: "pdf"` and
   `clippedBy: "hand"`, and is never public. It never replaces arXiv's abstract,
   and replaces an earlier clipping only with `--replace` (`replace: true`).
+- With text and `--transcribed pages|human` (`transcribed`), only for a work
+  whose text layer the human marked garbled (next section): an abstract
+  transcribed from the page images by an agent reading `pdfPath` (`pages`),
+  or given by the human (`human`). It can't be in the text word for word, so
+  it's filed with `source: "pdf"` and `transcribed` (never `clippedBy`), and
+  is never public; arXiv's abstract and `replace` work as for a clipping.
+  Without `transcribed` the word-for-word check runs as usual, and its
+  refusal mentions `transcribed` when the layer is marked.
+
+A transcribed abstract still gets a weak check: at least 75% of its distinct
+words of four letters or more must be words of pages 1–3 (the stored text's
+and in reading order, with words hyphenated across lines joined); the result
+reports the share as `wordsFound`. On the first case, a scan of a POPL '98
+paper (W2092727913), a clean transcription scored 0.97, another abstract from
+the same field 0.48, and an unrelated one 0.09. So the check catches an
+abstract of the wrong paper (easy with several PDFs open) or one made up from
+nothing; it doesn't catch a paraphrase, which shares most of the words. The
+word-for-word rule is what stops paraphrases for clippings; for a
+transcription that rests on the agent and the human, which is why only the
+human can mark a text layer garbled. OCR so poor that a quarter of the words
+are wrong fails the check too: that calls for new OCR, not a looser check.
 
 The abstract file is written first, then the meta file (the commit point),
 then the brain. When a published PDF replaces a work's PDF and ingest finds no
-abstract in it, a clipping by hand is kept, with a warning.
+abstract in it, an abstract clipped or transcribed by hand is kept, with its
+provenance and a warning.
+
+## A garbled text layer
+
+pdftotext tells pubkb whether a PDF has a text layer, not whether it's right.
+A scan's OCR layer can read "L&y's" for Lévy's and "/%rekction" for
+β-reduction, and interleave the columns: ingest calls that text `ok`, and
+clips a garbled abstract from it. Only the human says when this is so:
+`pubkb garbled <work> [--note <why>]` or `pubkb_mark_garbled` (on the human's
+word; an agent never marks a text layer on its own judgment of it). It records
+`text.garbled` in the meta file with when, who recorded it and the note, and
+writes nothing to the brain. `--clear` (`clear: true`) takes it off.
+Marking a work already marked changes nothing and keeps the first mark.
+
+While a text layer is marked:
+
+- `pubkb_get` and `pubkb_read_text` report `garbled` with a note: read the
+  page images (`pdfPath`), not the text, which is still returned. The
+  `/w/<key>` page says so too.
+- `pubkb abstract` with no text won't clip from it (arXiv's abstract is still
+  fetched for a work with an arXiv ID).
+- `pubkb abstract --transcribed` takes an abstract that isn't in the text
+  (see "Abstracts after ingest").
+
+The mark belongs to the PDF on disk. A PDF that replaces it starts unmarked,
+with a warning to mark it too if it's garbled as well; re-filing a work as a
+reprint keeps it (the PDF is the same). A text layer pdftotext found unusable
+(`status: "unavailable"`) can't be marked: there's no text to distrust.
 
 ## Local URL routes (`pubkb serve`)
 

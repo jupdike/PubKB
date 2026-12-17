@@ -246,13 +246,13 @@ async function harness() {
 
 // ---- Tests ----------------------------------------------------------------------
 
-test('tools/list: the seventeen tools, read-only ones marked, schemas with required arguments', async () => {
+test('tools/list: the eighteen tools, read-only ones marked, schemas with required arguments', async () => {
   const h = await harness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [
       'pubkb_add', 'pubkb_add_authors', 'pubkb_author_candidates', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
-      'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_reprint', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
+      'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_garbled', 'pubkb_mark_reprint', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
       'pubkb_set_abstract', 'pubkb_verify_person',
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
@@ -331,6 +331,63 @@ test('pubkb_get, pubkb_read_abstract and pubkb_read_text on a library work', asy
     const none = await h.call('pubkb_read_text', { work: 'W200' });
     assert.deepEqual([none.status, none.text, none.pdfPath], ['unavailable', null, h.paths.pdf('W200')]);
     assert.match((await h.call('pubkb_read_abstract', { work: 'W200' })).error, /W200 has no abstract/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("pubkb_mark_garbled: on the human's word; pubkb_get and pubkb_read_text report it; reversible", async () => {
+  const h = await harness();
+  try {
+    const { tools } = await h.client.listTools();
+    const def = tools.find((t) => t.name === 'pubkb_mark_garbled')!;
+    assert.match(def.description!, /ONLY ON THE HUMAN'S WORD: never on your own judgment/);
+    assert.equal(def.annotations?.readOnlyHint, false);
+    const setDef = tools.find((t) => t.name === 'pubkb_set_abstract')!;
+    assert.deepEqual((setDef.inputSchema.properties as any).transcribed.enum, ['pages', 'human']);
+    assert.match((await h.call('pubkb_set_abstract', { work: 'W100', text: 'x', transcribed: 'memory' })).error, /transcribed must be one of pages, human/);
+
+    // Unmarked: nothing said.
+    assert.equal((await h.call('pubkb_get', { work: 'W100' })).garbled, undefined);
+    assert.equal((await h.call('pubkb_read_text', { work: 'W100' })).garbled, undefined);
+
+    const writes = h.brain.client.usage.writes;
+    const m = await h.call('pubkb_mark_garbled', { work: 'arXiv:2101.00001', note: 'a scan with a poor OCR layer' });
+    assert.equal(m.result, 'marked');
+    assert.equal(m.key, 'W100');
+    assert.equal(m.thoughtId, await h.thoughtOf('W100'));
+    assert.deepEqual([m.garbled.by, m.garbled.note], ['agent', 'a scan with a poor OCR layer']);
+    assert.ok(!Number.isNaN(Date.parse(m.garbled.at)));
+    assert.equal(h.brain.client.usage.writes, writes, 'the brain is not written');
+    assert.deepEqual((await readMeta(h.lib, 'W100')).text?.garbled, m.garbled);
+    assert.equal((await h.call('pubkb_mark_garbled', { work: 'W100' })).result, 'unchanged');
+
+    // Reported where an agent reads the text: the text is still there, with a note to read the pages.
+    const g = await h.call('pubkb_get', { work: 'W100' });
+    assert.deepEqual(g.garbled, m.garbled);
+    assert.match(g.note, /marked this PDF's text layer garbled.*Read the pages from pdfPath/);
+    assert.equal(g.urls.local.text, 'http://localhost:8780/w/W100/text');
+    const t = await h.call('pubkb_read_text', { work: 'W100' });
+    assert.deepEqual(t.garbled, m.garbled);
+    assert.match(t.note, /pdfPath/);
+    assert.equal(t.text, TEXT);
+    assert.equal(t.pdfPath, h.paths.pdf('W100'));
+
+    // arXiv's abstract still can't be replaced by a transcription.
+    assert.match(
+      (await h.call('pubkb_set_abstract', { work: 'W100', text: 'We study imaginary graphs, carefully and at length, twice.', transcribed: 'pages', replace: true })).error,
+      /arXiv's abstract, which a clipping never replaces/,
+    );
+
+    // Refused: a text layer pdftotext found unusable, and a stub.
+    assert.match((await h.call('pubkb_mark_garbled', { work: 'W200' })).error, /W200 has no text layer pubkb uses/);
+    const stub = await h.call('pubkb_add', { identifier: 'W600' });
+    assert.match((await h.call('pubkb_mark_garbled', { work: stub.thoughtId })).error, /isn't in the library/);
+
+    const c = await h.call('pubkb_mark_garbled', { work: 'W100', clear: true });
+    assert.deepEqual([c.result, c.garbled], ['cleared', undefined]);
+    assert.equal((await readMeta(h.lib, 'W100')).text?.garbled, undefined);
+    assert.equal((await h.call('pubkb_read_text', { work: 'W100' })).garbled, undefined);
   } finally {
     await h.cleanup();
   }
@@ -794,7 +851,7 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
     for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
     const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
-    assert.equal(list.result.tools.length, 17);
+    assert.equal(list.result.tools.length, 18);
     const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
     assert.deepEqual(found.matches, []);
     assert.match(stderr, /pubkb mcp: serving the library/);
