@@ -352,7 +352,9 @@ thoughts, so pubkb can tell it for any link, whoever made it:
   for every Publication thought in the brain (stubs included; `--check` counts
   without changing anything). A link that already has a type keeps it, whatever
   it is, and a link that fits no row (a Person as a child of a Publication, say)
-  stays untyped. Setting a link's type changes nothing else about it.
+  stays untyped. Setting a link's type changes nothing else about it. TheBrain
+  applies link writes a moment late (up to about 2 s), so `pubkb links --check`
+  run straight after `pubkb links` may still count a few; they're done.
 - **A plan without link types.** TheBrain needs a paid plan for link types;
   without one the API answers 403 `LinkTypesNeedPaidSubscription`. pubkb then
   makes its links untyped, with a warning, and `pubkb links` stops with an

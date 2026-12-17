@@ -178,6 +178,11 @@ export class TheBrainClient {
     return r.id;
   }
 
+  /**
+   * Changes a link (pubkb sends only /typeId). Reads lag link writes by up to about 2 s: checked
+   * against the running app, the graph and GET of the link both showed the old type for a moment.
+   * So a read just after may still show the link untyped; setting the same type again is harmless.
+   */
   async updateLink(brainId: string, linkId: string, ops: PatchOp[]): Promise<void> {
     await this.#send('PATCH', `v2/links/${enc(brainId)}/${enc(linkId)}`, ops, PATCH_TYPE);
   }
