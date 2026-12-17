@@ -23,10 +23,10 @@ import path from 'node:path';
 import type { Config } from './config.ts';
 import { workParties } from './ingest.ts';
 import { listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
-import type { OpenAlexClient } from './openalex.ts';
+import { type OpenAlexClient, workFacts } from './openalex.ts';
 import { writeJsonAtomic } from './fsutil.ts';
 import { HttpError } from './http.ts';
-import { normalizeOrcid } from './ids.ts';
+import { likelySameWork, normalizeOrcid, normalizeTitle, type WorkFacts } from './ids.ts';
 import {
   type Attachment,
   type Link,
@@ -42,9 +42,9 @@ import { localWorkUrls, publicWorkUrls } from './urls.ts';
 
 export const TYPES = ['Publication', 'Person', 'Organization', 'Venue'] as const;
 export type TypeName = (typeof TYPES)[number];
-export const BASE_TAGS = ['Verified', 'Resolved', 'Unresolved', 'Preprint', 'Published', 'Reprint', 'Journal', 'Conference'] as const;
+export const BASE_TAGS = ['Verified', 'Resolved', 'Unresolved', 'Preprint', 'Published', 'Reprint', 'Tech report', 'Journal', 'Conference'] as const;
 /** A Publication's Version tags: which version the PDF on disk is. One at a time. */
-export const VERSION_TAGS = { preprint: 'Preprint', published: 'Published', reprint: 'Reprint' } as const;
+export const VERSION_TAGS = { preprint: 'Preprint', published: 'Published', reprint: 'Reprint', techreport: 'Tech report' } as const;
 /** A Publication's Status tags, lowest first. Status only moves up on its own. */
 export const STATUS_TAGS = ['Unresolved', 'Resolved', 'Verified'] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
@@ -102,6 +102,8 @@ export interface StubSpec {
   year?: number;
   /** W-ids the work cites: those the library has get a Cites link. */
   references?: string[];
+  /** Its authors, to tell another record of the same work (no Cites link) from a work it cites. */
+  authors?: WorkFacts['authors'];
 }
 
 export interface StubResult {
@@ -112,6 +114,13 @@ export interface StubResult {
   status?: StatusTag;
   changes: string[];
   warnings: string[];
+}
+
+export interface SameWorkResult {
+  /** `replaced`: a Cites link between the two became the Same work jump (replaceCites, on the human's word). */
+  result: 'linked' | 'exists' | 'replaced' | 'refused';
+  reason?: string;
+  warnings?: string[];
 }
 
 export interface LinkCitesResult {
@@ -159,6 +168,8 @@ interface LibraryEntry {
   key: string;
   thoughtId?: string;
   references: string[];
+  title?: string;
+  authors?: WorkFacts['authors'];
 }
 
 interface EntitySpec {
@@ -262,11 +273,16 @@ export class BrainWriter {
     }
     const pub = publicWorkUrls(meta.ids);
     const reprintDoi = publicWorkUrls({ doi: meta.reprint?.doi }).doi;
+    const local = localWorkUrls(this.#config, meta.key);
+    // A PKB- work may have no public identifier at all: its local PDF URL, unique to its key, finds it.
+    const pkbPdf = meta.key.startsWith('PKB-') ? local.pdf : undefined;
     const identity = [
       ...[meta.key, ...(meta.aliases ?? [])].map((k) => `https://openalex.org/${k}`).filter((u) => /\/W\d+$/.test(u)),
       pub.doi,
       pub.arxiv,
+      pub.hal,
       reprintDoi,
+      pkbPdf,
     ].filter((u): u is string => Boolean(u));
     if (!id) {
       const found = await this.#findOne(identity);
@@ -280,8 +296,15 @@ export class BrainWriter {
       id = await this.#c.createThought(this.#b, { name: meta.title || meta.key, kind: ThoughtKind.Normal, typeId: this.#types!.Publication });
       created = true;
       changes.push('created the Publication thought');
-      // The identity URL first, so a crash before the meta write still leaves the thought findable.
-      if (pub.openalex) await this.#c.addUrl(this.#b, id, pub.openalex, 'OpenAlex');
+      // An identity URL first, so a crash before the meta write still leaves the thought findable.
+      const first = [
+        { name: 'OpenAlex', url: pub.openalex },
+        { name: 'DOI', url: pub.doi },
+        { name: 'arXiv', url: pub.arxiv },
+        { name: 'HAL', url: pub.hal },
+        { name: 'PDF (local)', url: pkbPdf },
+      ].find((u) => u.url);
+      if (first) await this.#c.addUrl(this.#b, id, first.url!, first.name);
     }
     if (meta.brain?.thoughtId !== id) {
       meta.brain = { ...meta.brain, thoughtId: id };
@@ -351,7 +374,6 @@ export class BrainWriter {
 
     // URL attachments: local first, then public. A local URL under an alias (the key before the work
     // was re-filed) still works, since the server redirects it, so it counts as there.
-    const local = localWorkUrls(this.#config, meta.key);
     const aliasLocal = (meta.aliases ?? []).map((k) => localWorkUrls(this.#config, k));
     const urls: { name: string; url: string | undefined; also?: string[] }[] = [
       { name: 'PDF (local)', url: meta.pdf?.file ? local.pdf : undefined, also: aliasLocal.map((l) => l.pdf) },
@@ -360,6 +382,7 @@ export class BrainWriter {
       { name: 'DOI', url: pub.doi },
       { name: 'arXiv', url: pub.arxiv },
       { name: 'OpenAlex', url: pub.openalex },
+      { name: 'HAL', url: pub.hal },
       { name: 'DOI (reprint)', url: reprintDoi },
     ];
     for (const u of urls) {
@@ -449,20 +472,33 @@ export class BrainWriter {
     }
 
     // Cites: the cited work is the parent, the citing work its child. Both directions, so the
-    // order in which papers arrive doesn't matter.
+    // order in which papers arrive doesn't matter. Never between two records of one work (OpenAlex
+    // sometimes lists one among the other's references): same title and a shared author.
     const self = new Set([meta.key, ...(meta.aliases ?? [])]);
+    const facts: WorkFacts = { title: meta.title, authors: meta.authors };
     for (const ref of meta.references ?? []) {
       if (self.has(ref)) continue;
-      const rid = lib.get(ref)?.thoughtId ?? (await this.#findOne([`https://openalex.org/${ref}`])).id;
-      if (rid && rid !== id) await linkParent(rid, 'Cites', `Cites ${ref}`);
+      const entry = lib.get(ref);
+      const rid = entry?.thoughtId ?? (await this.#findOne([`https://openalex.org/${ref}`])).id;
+      if (!rid || rid === id) continue;
+      if (!near.has(rid) && (await this.#sameWorkAs(facts, entry, ref, rid))) {
+        warnings.push(sameWorkWarning(entry?.key ?? ref));
+        continue;
+      }
+      await linkParent(rid, 'Cites', `Cites ${ref}`);
     }
-    const citing = new Map<string, string>();
+    const citing = new Map<string, LibraryEntry>();
     for (const e of lib.values()) {
-      if (e.thoughtId && e.thoughtId !== id && e.references.some((r) => self.has(r))) citing.set(e.thoughtId, e.key);
+      if (e.thoughtId && e.thoughtId !== id && e.references.some((r) => self.has(r))) citing.set(e.thoughtId, e);
     }
-    for (const [cid, ckey] of citing) {
+    for (const [cid, e] of citing) {
+      const ckey = e.key;
       if (near.has(cid)) {
         await this.#typeExisting(graph, id, cid, typeOf, 'Cites', `cited by ${ckey}`, changes);
+        continue;
+      }
+      if (likelySameWork(facts, e)) {
+        warnings.push(sameWorkWarning(ckey));
         continue;
       }
       await this.#link(id, cid, 'Cites');
@@ -545,12 +581,19 @@ export class BrainWriter {
       near.add(other);
       changes.push(`link ${what}`);
     };
+    // Never between two records of one work: same title and a shared author.
+    const sameWork = (e: LibraryEntry) => {
+      const thoughtId = e.thoughtId!;
+      if (near.has(thoughtId) || !likelySameWork(spec, e)) return false;
+      warnings.push(sameWorkWarning(e.key));
+      return true;
+    };
     for (const ref of spec.references ?? []) {
-      const rid = lib.get(ref)?.thoughtId;
-      if (rid) await link(rid, id, `Cites ${ref}`);
+      const e = lib.get(ref);
+      if (e?.thoughtId && !sameWork(e)) await link(e.thoughtId, id, `Cites ${ref}`);
     }
     for (const e of new Set(lib.values())) {
-      if (e.thoughtId && !self.has(e.key) && e.references.some((r) => self.has(r))) await link(id, e.thoughtId, `cited by ${e.key}`);
+      if (e.thoughtId && !self.has(e.key) && e.references.some((r) => self.has(r)) && !sameWork(e)) await link(id, e.thoughtId, `cited by ${e.key}`);
     }
     return { thoughtId: id, created, status: 'Resolved', changes, warnings };
   }
@@ -559,11 +602,16 @@ export class BrainWriter {
    * A `Same work` link: a jump between two Publication thoughts, of the link type Same work. An
    * untyped jump already there gets the type. Two thoughts can have only one link, and posting a
    * pair that has one would change it, so a pair already linked another way is left alone and reported.
+   *
+   * The one exception is `replaceCites`, on the human's word that the two are one work, so neither
+   * can cite the other: a Cites link between them (typed Cites, or an untyped parent-child link,
+   * which pubkb would call Cites; also a jump still typed Cites) becomes the Same work jump. It is
+   * changed in place (relation, then type), never deleted. A link the human gave another type stays.
    */
-  async linkSameWork(a: string, b: string): Promise<{ result: 'linked' | 'exists' | 'refused'; reason?: string; warnings?: string[] }> {
+  async linkSameWork(a: string, b: string, o: { replaceCites?: boolean } = {}): Promise<SameWorkResult> {
     if (a === b) return { result: 'refused', reason: 'both references name the same thought' };
     const types = await this.typeIds();
-    await this.#loadLinkTypes();
+    const linkTypes = await this.#loadLinkTypes();
     const warnings: string[] = [];
     this.#warnNoLinkTypes(warnings);
     const extra = warnings.length ? { warnings } : {};
@@ -576,18 +624,37 @@ export class BrainWriter {
     const existing =
       (ga.links ?? []).find((l) => (l.thoughtIdA === a && l.thoughtIdB === b) || (l.thoughtIdA === b && l.thoughtIdB === a)) ??
       (await this.#c.getLink(this.#b, a, b));
-    if (existing?.relation === Relation.Jump) {
+    if (!existing) {
+      await this.#link(a, b, 'Same work', Relation.Jump);
+      return { result: 'linked', ...extra };
+    }
+    const citesId = linkTypes?.Cites;
+    const typedCites = Boolean(existing.typeId && existing.typeId === citesId);
+    const isJump = existing.relation === Relation.Jump;
+    if (isJump && !typedCites) {
       await this.#typeLink(existing, 'Same work');
       return { result: 'exists', ...extra };
     }
-    if (existing) {
+    // A Cites link: typed so, or untyped between two Publications (linkTypeFor's Cites).
+    const isCites = (existing.meaning ?? 1) === 1 && (typedCites || (!existing.typeId && !isJump));
+    if (!isCites) {
       return {
         result: 'refused',
-        reason: 'the two thoughts are already linked as parent and child (Cites, say), and TheBrain allows one link between two thoughts. pubkb leaves that link as it is.',
+        reason: `the two thoughts are already linked as parent and child, by a link of the type "${this.#linkTypeNames.get(existing.typeId ?? '') ?? existing.typeId}". pubkb leaves the human's link as it is.`,
       };
     }
-    await this.#link(a, b, 'Same work', Relation.Jump);
-    return { result: 'linked', ...extra };
+    if (!o.replaceCites) {
+      return {
+        result: 'refused',
+        reason:
+          `the two thoughts are already linked by ${isJump ? 'a jump still typed Cites' : 'a Cites link (parent and child)'}, and TheBrain allows one link between two thoughts. ` +
+          'If the human says they are one work, call again with replaceCites: true to turn that link into the Same work jump.',
+      };
+    }
+    if (!isJump) await this.#c.updateLink(this.#b, existing.id, [{ op: 'replace', path: '/relation', value: Relation.Jump }]);
+    const sameWorkType = linkTypes?.['Same work'];
+    if (sameWorkType) await this.#c.updateLink(this.#b, existing.id, [{ op: 'replace', path: '/typeId', value: sameWorkType }]);
+    return { result: 'replaced', ...extra };
   }
 
   /**
@@ -755,6 +822,20 @@ export class BrainWriter {
     warnings.push(NO_LINK_TYPES);
   }
 
+  /**
+   * Whether the work a reference names is another record of this one (likelySameWork). A library work
+   * is judged by its meta file. A stub, only when its thought's name is the same title, by its OpenAlex
+   * record (cached, free); without an OpenAlex client its authors can't be checked, so it isn't.
+   */
+  async #sameWorkAs(facts: WorkFacts, entry: LibraryEntry | undefined, ref: string, thoughtId: string): Promise<boolean> {
+    if (entry) return likelySameWork(facts, entry);
+    if (!facts.title || !this.#openalex) return false;
+    const name = (await this.#c.getThought(this.#b, thoughtId))?.name;
+    if (!name || normalizeTitle(name) !== normalizeTitle(facts.title)) return false;
+    const work = await this.#openalex.getWorkById(ref).catch(() => undefined);
+    return Boolean(work && likelySameWork(facts, workFacts(work)));
+  }
+
   // ---- Entities: Person, Organization, Venue ---------------------------------
 
   /** Finds or creates the thought; returns undefined (with a warning) when identifiers disagree. */
@@ -840,7 +921,7 @@ export class BrainWriter {
     const index = new Map<string, LibraryEntry>();
     for (const key of await listMetaKeys(this.#lib)) {
       const m = await readMeta(this.#lib, key);
-      const entry: LibraryEntry = { key, thoughtId: m.brain?.thoughtId, references: m.references ?? [] };
+      const entry: LibraryEntry = { key, thoughtId: m.brain?.thoughtId, references: m.references ?? [], title: m.title, authors: m.authors };
       for (const k of [key, ...(m.aliases ?? [])]) index.set(k, entry);
     }
     this.#library = index;
@@ -1092,6 +1173,7 @@ export function publicationBlock(meta: WorkMeta): string {
     doi: meta.ids?.doi,
     arxiv: meta.ids?.arxiv,
     openalex: meta.ids?.openalex,
+    hal: meta.ids?.hal,
     aliases: meta.aliases?.length ? meta.aliases.join(', ') : undefined,
     reprint: meta.reprint ? [meta.reprint.openalex, meta.reprint.doi && `doi:${meta.reprint.doi}`].filter(Boolean).join(', ') : undefined,
     year: meta.year ? String(meta.year) : undefined,
@@ -1145,6 +1227,11 @@ function entityBlock(fields: Record<string, string | undefined>): string {
     .filter(([, v]) => v)
     .map(([k, v]) => `${k}: ${v}`)
     .join('\n');
+}
+
+/** Why pubkb made no Cites link between a work and `other`. */
+export function sameWorkWarning(other: string): string {
+  return `no Cites link with ${other}: the same title and a shared author, so most likely another record of this work. If it is, link them with pubkb_link_same_work.`;
 }
 
 export function arxivAbstractFile(abstract: string, arxivId: string | undefined): string {

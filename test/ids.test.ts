@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   arxivDoi,
+  likelySameWork,
   normalizeArxiv,
   normalizeDoi,
   normalizeOpenAlexId,
   normalizeOrcid,
   normalizeTitle,
+  parseHal,
   parseWorkRef,
 } from '../src/core/ids.ts';
 
@@ -70,4 +72,29 @@ test('work references are read in the documented order', () => {
 test('titles normalize away case, accents, markup and punctuation', () => {
   assert.equal(normalizeTitle('  Attention Is All You Need! '), 'attention is all you need');
   assert.equal(normalizeTitle('Über <i>p</i>-adic   Gödel—numbers'), 'uber p adic godel numbers');
+});
+
+test('HAL IDs: bare, versioned and URL forms; kept without the version', () => {
+  assert.deepEqual(parseHal('hal-00637048'), { id: 'hal-00637048' });
+  assert.deepEqual(parseHal('hal-00637048v1'), { id: 'hal-00637048', version: 1 });
+  assert.deepEqual(parseHal('https://hal.science/hal-00637048v1'), { id: 'hal-00637048', version: 1 });
+  assert.deepEqual(parseHal('https://hal.science/hal-00637048/document'), { id: 'hal-00637048' });
+  assert.deepEqual(parseHal('https://hal.archives-ouvertes.fr/hal-00637048v2/'), { id: 'hal-00637048', version: 2 });
+  assert.deepEqual(parseHal('https://theses.hal.science/tel-01234567'), { id: 'tel-01234567' });
+  assert.deepEqual(parseHal('HAL-LIRMM-00123456'), { id: 'hal-lirmm-00123456' });
+  for (const bad of ['hal-0063704', 'https://example.org/hal-00637048', '10.1145/2103656.2103713', 'W4241544125', 'hal00637048']) {
+    assert.equal(parseHal(bad), undefined, bad);
+  }
+  // Not an OpenAlex reference: ingest's --id never sends it there.
+  assert.equal(parseWorkRef('hal-00637048'), undefined);
+});
+
+test('likelySameWork: identical normalized title and a shared author (ID, or surname)', () => {
+  const a = { title: 'A Unified Approach to Fully Lazy Sharing', authors: [{ openalex: 'A1', name: 'Thibaut Balabonski' }] };
+  assert.ok(likelySameWork(a, { title: 'A unified approach to fully lazy sharing.', authors: [{ openalex: 'A1' }] }));
+  assert.ok(likelySameWork(a, { title: 'A unified approach to fully lazy sharing', authors: [{ openalex: 'A9', name: 'T. Balabonski' }] }), 'by surname');
+  assert.ok(!likelySameWork(a, { title: 'A unified approach to fully lazy sharing', authors: [{ openalex: 'A9', name: 'Someone Else' }] }), 'no shared author');
+  assert.ok(!likelySameWork(a, { title: 'Fully lazy sharing, unified', authors: [{ openalex: 'A1' }] }), 'another title');
+  assert.ok(!likelySameWork({ authors: a.authors }, { authors: a.authors }), 'no titles');
+  assert.ok(!likelySameWork(a, { title: a.title }), 'no authors');
 });

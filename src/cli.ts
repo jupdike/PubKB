@@ -7,9 +7,9 @@ import { ArxivClient } from './core/arxiv.ts';
 import { BrainWriter, type SyncResult } from './core/brain.ts';
 import { type Config, ConfigError, loadConfig } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
-import { type BrainOutcome, ingest, type IngestResult } from './core/ingest.ts';
+import { type BrainOutcome, ingest, type IngestResult, type NewWork } from './core/ingest.ts';
 import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
-import { listMetaKeys, readMeta } from './core/meta.ts';
+import { listMetaKeys, type PdfVersion, readMeta } from './core/meta.ts';
 import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
 import { type OpenAlexClient, openAlexClient } from './core/openalex.ts';
 import { TheBrainClient } from './core/thebrain.ts';
@@ -31,6 +31,11 @@ Commands:
                     --id names the work (W-id, DOI or arXiv ID) for a PDF
                     that went to ingest/review/. --reprint-of says the PDF
                     reprints that work: it's filed under the original's key.
+  ingest <pdf> --new --year <yyyy> [--title <t>] [--hal <id>]
+                [--version techreport|preprint|published] [--no-brain] [--json]
+                    The human's word that OpenAlex doesn't have the work (a
+                    tech report, a thesis): it's filed under a new PKB- key,
+                    with the year, title, HAL ID and version given here.
   reprint <work> --of <ref> [--no-brain] [--json]
                     Re-file a work already in the library as a reprint of
                     another: its files move to the original's key, and its
@@ -124,18 +129,30 @@ async function ingestCommand(args: string[]): Promise<number> {
   let reprintOf: string | undefined;
   let asJson = false;
   let toBrain = true;
+  let isNew = false;
+  const newWork: Partial<Record<'year' | 'title' | 'hal' | 'version', string>> = {};
+  const VALUE_FLAGS: Record<string, string> = {
+    '--id': 'a W-id, DOI or arXiv ID',
+    '--reprint-of': 'a W-id, DOI or arXiv ID',
+    '--year': 'a year',
+    '--title': 'a title',
+    '--hal': 'a HAL ID or URL',
+    '--version': 'techreport, preprint or published',
+  };
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--json') asJson = true;
     else if (a === '--no-brain') toBrain = false;
-    else if (a === '--id' || a === '--reprint-of') {
+    else if (a === '--new') isNew = true;
+    else if (a in VALUE_FLAGS) {
       const value = args[++i];
       if (!value) {
-        console.error(`${a} needs a W-id, DOI or arXiv ID.`);
+        console.error(`${a} needs ${VALUE_FLAGS[a]}.`);
         return 2;
       }
       if (a === '--id') id = value;
-      else reprintOf = value;
+      else if (a === '--reprint-of') reprintOf = value;
+      else newWork[a.slice(2) as keyof typeof newWork] = value;
     } else if (a.startsWith('--')) {
       console.error(`Unknown option: ${a}\n\n${USAGE}`);
       return 2;
@@ -145,6 +162,22 @@ async function ingestCommand(args: string[]): Promise<number> {
       return 2;
     }
   }
+  if (!isNew && Object.keys(newWork).length) {
+    console.error(`${Object.keys(newWork).map((k) => `--${k}`).join(', ')} only go with --new.`);
+    return 2;
+  }
+  if (isNew && !target) {
+    console.error('--new files one PDF: give its path.');
+    return 2;
+  }
+  const newSpec: NewWork | undefined = isNew
+    ? {
+        year: Number(newWork.year),
+        ...(newWork.title ? { title: newWork.title } : {}),
+        ...(newWork.hal ? { hal: newWork.hal } : {}),
+        ...(newWork.version ? { version: newWork.version as PdfVersion } : {}),
+      }
+    : undefined;
 
   const config = loadConfig();
   const dirs = await ensureLibraryDirs(config.libraryDir);
@@ -159,7 +192,7 @@ async function ingestCommand(args: string[]): Promise<number> {
   if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
   let results: IngestResult[];
   try {
-    results = await ingest(target, { ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id, reprintOf });
+    results = await ingest(target, { ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id, reprintOf, ...(newSpec ? { newWork: newSpec } : {}) });
   } catch (err) {
     console.error((err as Error).message);
     return 1;

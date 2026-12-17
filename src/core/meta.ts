@@ -1,12 +1,17 @@
 // Meta files (data/meta/<key>.json), work keys and alias resolution.
 // The schema is in docs/DATA-MODEL.md.
 
+import { randomInt } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { writeJsonAtomic } from './fsutil.ts';
 import { libraryPaths } from './library.ts';
 
-/** Which version the PDF on disk is. A reprint is the published text, published again elsewhere. */
-export type PdfVersion = 'preprint' | 'published' | 'reprint';
+/**
+ * Which version the PDF on disk is. A reprint is the published text, published again elsewhere. A
+ * techreport is a technical report (a long version, say), only ever on the human's word.
+ */
+export type PdfVersion = 'preprint' | 'published' | 'reprint' | 'techreport';
+export const PDF_VERSIONS: readonly PdfVersion[] = ['preprint', 'published', 'reprint', 'techreport'];
 
 export interface WorkMeta {
   key: string;
@@ -19,7 +24,8 @@ export interface WorkMeta {
   reprint?: { openalex: string; doi?: string; year?: number; venue?: string };
   /** How ingest identified the PDF: which identifier, found where, or the title search. */
   identifiedBy?: string;
-  ids?: { openalex?: string; doi?: string; arxiv?: string };
+  /** `hal`: a HAL ID without its version (hal-00637048), for a work HAL has. */
+  ids?: { openalex?: string; doi?: string; arxiv?: string; hal?: string };
   title?: string;
   year?: number;
   years?: Record<string, number>;
@@ -40,6 +46,30 @@ export const WORK_KEY = /^(?:W\d{1,15}|PKB-[0-9A-HJKMNP-TV-Z]{10})$/;
 
 export function isWorkKey(value: string): boolean {
   return WORK_KEY.test(value);
+}
+
+/** Crockford base32: digits and capitals without I, L, O and U. */
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** A random PKB- key: PKB- and 10 Crockford base32 characters (50 bits). */
+export function randomPkbKey(random: (max: number) => number = randomInt): string {
+  let s = 'PKB-';
+  for (let i = 0; i < 10; i++) s += CROCKFORD[random(CROCKFORD.length)];
+  return s;
+}
+
+/**
+ * Mints a PKB- key for a work OpenAlex doesn't have (a tech report, a thesis): one that is neither a
+ * work key nor an alias in the library, nor an orphan PDF from a run that crashed before its meta file.
+ */
+export async function mintPkbKey(libraryDir: string, random?: (max: number) => number): Promise<string> {
+  const index = new AliasIndex(libraryDir);
+  for (let tries = 0; tries < 20; tries++) {
+    const key = randomPkbKey(random);
+    const pdf = await stat(libraryPaths(libraryDir).pdf(key)).then(() => true, () => false);
+    if (!pdf && (await index.resolve(key)).kind === 'unknown') return key;
+  }
+  throw new Error('Could not mint an unused PKB- key in 20 tries.');
 }
 
 export async function readMeta(libraryDir: string, key: string): Promise<WorkMeta> {

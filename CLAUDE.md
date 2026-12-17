@@ -35,7 +35,8 @@ All of these share `src/core/`.
 - `pubkb init` — creates the thought types, tags and link types in the brain
   named in `pubkb-brain.txt`, with the types under its home thought.
 - `pubkb ingest [path]` — the same pipeline as the MCP tool, run from the shell.
-  It writes the library, then the brain.
+  It writes the library, then the brain. `--new` files one PDF under a new
+  `PKB-` key, only on the human's word (DATA-MODEL.md, "New works").
 - `pubkb sync [key…]` — writes works from the library to the brain.
 - `pubkb links [--check]` — gives every untyped link between pubkb's thoughts
   its link type (DATA-MODEL.md, "Links").
@@ -73,9 +74,12 @@ All of these share `src/core/`.
    (free) and filters to search, which costs ten times a filter. arXiv: at most
    one request every 3 seconds, on a single connection.
 10. **No destructive brain operations** (deleting thoughts or links) from MCP
-    tools. The human does those in TheBrain. The one exception is changing a
+    tools. The human does those in TheBrain. One exception is
+    `pubkb_link_same_work` with `replaceCites`, on the human's word that two
+    thoughts are one work: their Cites link becomes the `Same work` jump,
+    changed in place, never deleted. The other is changing a
     thought's Status (`Unresolved` → `Resolved` → `Verified`) or Version
-    (`Preprint` ↔ `Published` ↔ `Reprint`) tag. Taking the old tag off is technically a
+    (`Preprint` ↔ `Published` ↔ `Reprint` ↔ `Tech report`) tag. Taking the old tag off is technically a
     removal, not new data, but it's allowed: with tags, adding the new one and
     removing the old one is the only way to change a status. pubkb removes only
     its own Status and Version tags, never the tags themselves, and never
@@ -101,6 +105,8 @@ All of these share `src/core/`.
 | Request | Do |
 |---|---|
 | "Add `<path to PDF>`" / "ingest the inbox" | `pubkb_ingest` |
+| "X isn't in OpenAlex" / "file it as a new work" (a tech report, a thesis) | `pubkb_ingest` with `new: true`, the year from the human, and its HAL ID and `version` if given. Only on the human's word |
+| "X and Y are the same work" | `pubkb_link_same_work`; if refused over a Cites link, `replaceCites: true` (the human's word is what allows it) |
 | "X is a reprint of Y" | `pubkb_mark_reprint` (already filed) or `pubkb_ingest` with `reprintOf` (a new PDF). Only on the human's word: OpenAlex doesn't link reprints to originals |
 | "Add `<DOI \| arXiv ID \| title>`" (no PDF) | `pubkb_add`: resolve it, create a Resolved stub, and report where open-access copies are |
 | "Expand the references of X" | `pubkb_expand_references`: a preview first; `write: true` (with `only`) once the human picks |

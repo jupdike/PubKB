@@ -28,7 +28,7 @@ import {
   ToolError,
 } from './tools.ts';
 
-const WORK = { type: 'string', description: 'A work reference: work key (W… or PKB-…), OpenAlex W-id, DOI, arXiv:<id>, or a TheBrain thought ID.' };
+const WORK = { type: 'string', description: 'A work reference: work key (W… or PKB-…), OpenAlex W-id, DOI, arXiv:<id>, HAL ID (hal-…), or a TheBrain thought ID.' };
 const STATUS = { type: 'string', enum: ['verified', 'resolved', 'unresolved'] };
 const ONLY = { type: 'array', items: { type: 'string' }, description: 'OpenAlex W-ids: expand only these (from a preview).' };
 const WRITE = { type: 'boolean', description: 'Make the stubs and links. Without it (the default), a preview: nothing is written.' };
@@ -131,10 +131,24 @@ export const TOOLS: ToolDef[] = [
       'Identify and file a PDF (or every PDF in a folder; default: the inbox), then write it to the brain. One result per file: added, replaced, ' +
       'upgraded (a stub became Verified), exists, review (the human must choose; see its note) or error. A relative path is taken from the library folder. ' +
       '`id` names the work (W-id, DOI or arXiv ID) for one PDF that went to review. `reprintOf` (the human\'s word only) says the one PDF ' +
-      'reprints that work (an anthology chapter, say): it is filed under the original\'s key, with the Reprint tag.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' }, reprintOf: { type: 'string' } } },
+      'reprints that work (an anthology chapter, say): it is filed under the original\'s key, with the Reprint tag. ' +
+      '`new: true` (the human\'s word only, never your guess) files the one PDF as a work OpenAlex doesn\'t have (a tech report, a thesis) ' +
+      'under a new PKB- key, with `year` (required, from the human), `title` (default: the PDF\'s), `hal` (a HAL ID or URL) and `version`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        id: { type: 'string' },
+        reprintOf: { type: 'string' },
+        new: { type: 'boolean', description: "The human's word only: a work OpenAlex doesn't have, filed under a new PKB- key." },
+        year: { type: 'integer', description: 'With new: the year, from the human.' },
+        title: { type: 'string', description: "With new: the title (default: the PDF's Title field, or page 1's title)." },
+        hal: { type: 'string', description: 'With new: a HAL ID (hal-00637048) or HAL URL.' },
+        version: { type: 'string', enum: ['techreport', 'preprint', 'published'], description: 'With new: which version the PDF is.' },
+      },
+    },
     readOnly: false,
-    run: (t, a) => t.ingest(a as { path?: string; id?: string; reprintOf?: string }),
+    run: (t, a) => t.ingest(a as Parameters<PubkbTools['ingest']>[0]),
   },
   {
     name: 'pubkb_mark_reprint',
@@ -191,10 +205,20 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'pubkb_link_same_work',
     description:
-      'A "Same work" jump link (of the link type Same work) between two Publication thoughts (two versions that really are separate works). Never changes an existing link, except to give an untyped jump between them its type.',
-    inputSchema: { type: 'object', properties: { a: WORK, b: WORK }, required: ['a', 'b'] },
+      'A "Same work" jump link (of the link type Same work) between two Publication thoughts (two versions that really are separate works). ' +
+      'Never changes an existing link, except to give an untyped jump between them its type. A pair already linked by Cites is refused, unless ' +
+      'replaceCites is true (only on the human\'s word that the two are one work): then that Cites link becomes the Same work jump, in place (result replaced).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        a: WORK,
+        b: WORK,
+        replaceCites: { type: 'boolean', description: "The human's word only: turn a Cites link between the two into the Same work jump." },
+      },
+      required: ['a', 'b'],
+    },
     readOnly: false,
-    run: (t, a) => t.linkSameWork(a as { a: string; b: string }),
+    run: (t, a) => t.linkSameWork(a as { a: string; b: string; replaceCites?: boolean }),
   },
   {
     name: 'pubkb_verify_person',

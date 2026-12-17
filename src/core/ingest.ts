@@ -34,9 +34,9 @@ import {
   textUsable,
   titleOnPage,
 } from './identify.ts';
-import { normalizeArxiv, normalizeDoi, normalizeOrcid, normalizeTitle, parseWorkRef } from './ids.ts';
+import { normalizeArxiv, normalizeDoi, normalizeOrcid, normalizeTitle, parseHal, parseWorkRef } from './ids.ts';
 import { libraryPaths } from './library.ts';
-import { AliasIndex, listMetaKeys, type PdfVersion, readMeta, type WorkMeta, writeMeta } from './meta.ts';
+import { AliasIndex, listMetaKeys, mintPkbKey, type PdfVersion, readMeta, type WorkMeta, writeMeta } from './meta.ts';
 import { isPreprintOnly, type OpenAlexClient, sharesAuthor, shortId, type Work } from './openalex.ts';
 import type { SyncResult } from './brain.ts';
 import { extractText, type PdfInfo, pdfInfo, popplerVersion } from './pdftotext.ts';
@@ -63,7 +63,27 @@ export interface IngestOptions {
    * filed under the original's key, and the record the PDF was identified as becomes an alias.
    */
   reprintOf?: string;
+  /**
+   * The human's word that the PDF is a work OpenAlex doesn't have (a tech report, a thesis): it's filed
+   * under a new PKB- key, with no OpenAlex lookup. Never chosen automatically (CLAUDE.md, rule 6).
+   */
+  newWork?: NewWork;
 }
+
+/** What the human says about a new PKB- work. */
+export interface NewWork {
+  /** The year the human gives: the work's earliest public date. */
+  year: number;
+  /** Default: the PDF's Title field, or else the title read from page 1 (noted in discrepancies). */
+  title?: string;
+  /** A HAL ID or URL (hal-00637048, https://hal.science/hal-00637048v1). */
+  hal?: string;
+  /** Which version the PDF is: techreport, preprint or published. */
+  version?: PdfVersion;
+}
+
+/** The versions --new accepts: a reprint names an original, which a PKB- work doesn't have. */
+export const NEW_WORK_VERSIONS: readonly PdfVersion[] = ['techreport', 'preprint', 'published'];
 
 export interface Candidate {
   /** OpenAlex W-id, when OpenAlex knows the work. */
@@ -122,6 +142,11 @@ export async function ingest(target: string | undefined, ctx: IngestContext, opt
     : [where];
   if (opts.id && files.length !== 1) throw new Error('--id names one work, so give it one PDF.');
   if (opts.reprintOf && files.length !== 1) throw new Error('--reprint-of names one original, so give it one PDF.');
+  if (opts.newWork) {
+    if (info.isDirectory() || files.length !== 1) throw new Error('--new files one PDF as a new work, so give it one PDF, not a folder.');
+    if (opts.id || opts.reprintOf) throw new Error('--new is for a work OpenAlex doesn\'t have, so it takes neither --id nor --reprint-of.');
+    checkNewWork(opts.newWork, (ctx.now ?? (() => new Date()))());
+  }
   const results: IngestResult[] = [];
   for (const file of files) {
     let r: IngestResult;
@@ -178,6 +203,11 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
   const page1 = [layoutPages[0] ?? '', readingPages[0] ?? ''].join('\n');
   const pages = [layoutPages, readingPages].flatMap((ps) => ps.slice(0, 2).map((text, i) => ({ page: i + 1, text })));
   const ids = findIdentifiers(pages, meta);
+
+  // 2a. The human's word: a new PKB- work, not looked up anywhere.
+  if (opts.newWork) {
+    return fileNewWork(file, ctx, opts.newWork, { sha256, meta, fullText, usable, layoutPages, readingPages, page1, poppler, warnings });
+  }
 
   // 3. Identify the work.
   const found = await identify(ctx, { ids, page1, usable, readingPage1: readingPages[0] ?? layoutPages[0] ?? '', meta }, opts);
@@ -312,6 +342,126 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     ...(previous && keptAs ? { previous: { sha256: previous.pdf?.sha256, version: previous.version, keptAs } } : {}),
     sourceRemoved,
     warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// A new PKB- work (the human's word)
+
+/** Throws when the human's description of a new work can't be used; nothing has been touched yet. */
+export function checkNewWork(n: NewWork, now: Date): void {
+  if (!Number.isInteger(n.year) || n.year < 1000 || n.year > now.getUTCFullYear() + 1) {
+    throw new Error(`--new needs the work's year from the human (--year), a whole year up to ${now.getUTCFullYear() + 1}.`);
+  }
+  if (n.version && !NEW_WORK_VERSIONS.includes(n.version)) {
+    throw new Error(`--version for a new work is one of ${NEW_WORK_VERSIONS.join(', ')}, not ${n.version}.`);
+  }
+  if (n.hal && !parseHal(n.hal)) throw new Error(`${n.hal} isn't a HAL ID (hal-00637048) or a HAL URL.`);
+  if (n.title !== undefined && !n.title.trim()) throw new Error('--title is empty.');
+}
+
+/**
+ * Files the PDF under a newly minted PKB- key, on the human's word that OpenAlex doesn't have the
+ * work. No lookup: its identifiers, year and version are the human's. It has no authors (a Person
+ * needs an ORCID or an OpenAlex ID), no references and no venue. A HAL ID the library already files
+ * is refused, changing nothing.
+ */
+async function fileNewWork(
+  file: string,
+  ctx: IngestContext,
+  n: NewWork,
+  pdf: {
+    sha256: string;
+    meta?: PdfInfo;
+    fullText: string;
+    usable: boolean;
+    layoutPages: string[];
+    readingPages: string[];
+    page1: string;
+    poppler?: string;
+    warnings: string[];
+  },
+): Promise<IngestResult> {
+  const paths = libraryPaths(ctx.libraryDir);
+  const now = ctx.now ?? (() => new Date());
+  const hal = n.hal ? parseHal(n.hal) : undefined;
+  if (hal) {
+    for (const key of await listMetaKeys(ctx.libraryDir)) {
+      const m = await readMeta(ctx.libraryDir, key).catch(() => undefined);
+      if (m?.ids?.hal === hal.id) throw new Error(`The library already files ${hal.id} as ${key}. Nothing moved.`);
+    }
+  }
+
+  const discrepancies: string[] = [];
+  let title = n.title?.trim().replace(/\s+/g, ' ');
+  if (!title) {
+    const field = pdf.meta?.info.Title?.trim().replace(/\s+/g, ' ');
+    const guess = pdf.usable ? guessTitle(pdf.readingPages[0] ?? pdf.layoutPages[0] ?? '', pdf.meta) : undefined;
+    title = field || guess;
+    if (!title) throw new Error("The PDF has no Title field and no title could be read from page 1: give the work's title.");
+    discrepancies.push(`Title read from the PDF's ${field ? 'Title field' : 'page 1'}; the human gave none.`);
+  }
+  if (pdf.usable && !titleOnPage(title, pdf.page1)) discrepancies.push("The title isn't on page 1.");
+
+  let abstract: string | undefined;
+  if (pdf.usable) abstract = clipAbstract(pdf.readingPages.slice(0, 2).join('\n')) ?? clipAbstract(pdf.layoutPages.slice(0, 2).join('\n'));
+
+  const key = await mintPkbKey(ctx.libraryDir);
+  const halNote = hal ? `HAL ${hal.id}${hal.version ? `v${hal.version}` : ''}` : undefined;
+  const versionFrom = n.version
+    ? `the human's word: ${n.version}${halNote ? ` (${halNote})` : ''}`
+    : "not given: filed as a new work on the human's word";
+  const identifiedBy = `--new (the human's word: a work OpenAlex doesn't have)${halNote ? `, ${halNote}` : ''}`;
+  const file_ = (dir: string, ext: string) => `${dir}/${key}.${ext}`;
+  const workMeta: WorkMeta = {
+    key,
+    aliases: [],
+    status: 'verified',
+    ...(n.version ? { version: n.version } : {}),
+    versionFrom,
+    identifiedBy,
+    ids: hal ? { hal: hal.id } : {},
+    title,
+    year: n.year,
+    years: n.version ? { [n.version]: n.year } : {},
+    authors: [],
+    references: [],
+    pdf: {
+      file: file_('pdf', 'pdf'),
+      sha256: pdf.sha256,
+      source: `file:${path.basename(file)}`,
+      addedAt: now().toISOString(),
+      ...(pdf.meta?.pages || pdf.usable ? { pages: pdf.meta?.pages ?? pdf.layoutPages.length } : {}),
+    },
+    text: {
+      ...(pdf.usable ? { file: file_('text', 'txt') } : {}),
+      status: pdf.usable ? 'ok' : 'unavailable',
+      tool: ctx.textExtraction,
+      ...(pdf.poppler ? { poppler: pdf.poppler } : {}),
+    },
+    ...(abstract ? { abstract: { file: file_('abstract', 'md'), source: 'pdf', public: false } } : {}),
+    discrepancies,
+  };
+
+  // The same order of writes as any other work; the meta file is the commit point.
+  await placePdf(file, paths.pdf(key), pdf.sha256, { replace: false });
+  if (pdf.usable) await writeFileAtomic(paths.text(key), pdf.fullText);
+  if (abstract) await writeFileAtomic(paths.abstract(key), `${abstract}\n`);
+  await writeMeta(ctx.libraryDir, workMeta);
+  const sourceRemoved = await removeIfInbox(file, ctx.libraryDir);
+  return {
+    result: 'added',
+    file,
+    key,
+    title,
+    ...(n.version ? { version: n.version } : {}),
+    versionFrom,
+    identifiedBy,
+    aliases: [],
+    text: pdf.usable ? 'ok' : 'unavailable',
+    ...(abstract ? { abstract: 'pdf' as const } : {}),
+    sourceRemoved,
+    warnings: pdf.warnings,
   };
 }
 

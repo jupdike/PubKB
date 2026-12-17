@@ -8,7 +8,12 @@ files on disk and appears in local URLs.
 | Case | Key | Example |
 |---|---|---|
 | Found in OpenAlex | the OpenAlex work ID | `W2741809807` |
-| Not found in OpenAlex (tech report, thesis, etc.) | `PKB-` + 10 random [Crockford base32](https://www.crockford.com/base32.html) characters (`0-9`, `A-Z` without `I L O U`) | `PKB-7QH2M4XK9D` |
+| Not found in OpenAlex (tech report, thesis, etc.), on the human's word | `PKB-` + 10 random [Crockford base32](https://www.crockford.com/base32.html) characters (`0-9`, `A-Z` without `I L O U`) | `PKB-7QH2M4XK9D` |
+
+A `PKB-` key is minted only when the human says the work isn't in OpenAlex
+(`pubkb ingest <pdf> --new`; see "New works" below), never by ingest on its
+own. It's random, and checked against every key, alias and leftover PDF the
+library has.
 
 If a `PKB-` work is matched to OpenAlex later, its files are renamed to the
 W-id and the old key is added to `aliases`. The server redirects the old key, so
@@ -110,7 +115,7 @@ and the CLI, say) don't coordinate, so avoid running both ingests together.
   "versionFrom": "arXiv stamp on page 1 (arXiv:1706.03762v7)",
   "reprint": { "openalex": "W…", "doi": "…", "year": 2007, "venue": "…" },
   "identifiedBy": "arXiv stamp on page 1 (arXiv:1706.03762)",
-  "ids": { "openalex": "W2626778328", "doi": "10.48550/arXiv.1706.03762", "arxiv": "1706.03762" },
+  "ids": { "openalex": "W2626778328", "doi": "10.48550/arXiv.1706.03762", "arxiv": "1706.03762", "hal": "hal-…" },
   "title": "…",
   "year": 2017,
   "years": { "arxiv": 2017, "published": 2017 },
@@ -139,15 +144,20 @@ Fields worth explaining:
   arXiv stamp means `preprint`. The published version's DOI on page 1 (or in
   the PDF's metadata) means `published`. If OpenAlex knows only a preprint, the
   PDF is a `preprint`. `reprint` only when the human said so (see
-  "Reprints"). Otherwise `version` is left out.
+  "Reprints"), and `techreport` likewise (see "New works"). Otherwise
+  `version` is left out.
 - `versionFrom`: how `version` was decided, or why it couldn't be.
 - `reprint`: only when `version` is `reprint`. The record the PDF on disk is;
   its W-id is also in `aliases`.
 - `identifiedBy`: how ingest identified the PDF. This is the identifier and where
   it was found, `title search ("…")`, or `--id …` when the human chose.
+- `ids.hal`: a HAL ID without its version (`hal-00637048`), for a work HAL
+  has. Only a new work's, from the human, so far: OpenAlex lists HAL copies as
+  locations, not as IDs.
 - `year`: the earliest of `years`. `years` can have `arxiv` (v1's date from
   the arXiv API), `preprint` (a separate preprint record, when there's no arXiv
-  date), `published` and `reprint`.
+  date), `published` and `reprint`. A new work's `years` has the human's year
+  under its version (`techreport`), and is empty when no version was given.
 - `pdf.source`: a URL when one is known. A PDF from the inbox, or from a path
   given to `pubkb ingest`, gets `file:` plus its original file name, with no
   folder. Like `pdf.addedAt`, it's personal (PLAN.md, "Library metadata").
@@ -229,7 +239,8 @@ record and its published record that share an author count as one work. Then
 
 **To review** (CLAUDE.md, hard rule 6), and never to a `PKB-` key automatically:
 
-- no identifier matched and the title search gave no single match
+- no identifier matched and the title search gave no single match (or gave the
+  wrong one: then the human chooses `--id` or `--new`)
 - no usable text layer, so the title can't be checked
 - several published versions of a preprint
 - the work is already in the library and this PDF isn't an upgrade (another
@@ -238,7 +249,34 @@ record and its published record that share an author count as one work. Then
   renamed (not built yet)
 
 After deciding, the human runs `pubkb ingest <the PDF in review/> --id <W-id,
-DOI or arXiv ID>`. The PDF and its note then leave `review/`.
+DOI or arXiv ID>`, or `--new` for a work OpenAlex doesn't have (below). The PDF
+and its note then leave `review/`.
+
+## New works
+
+`pubkb ingest <pdf> --new --year <yyyy> [--title <t>] [--hal <id>] [--version
+techreport|preprint|published]` (MCP: `pubkb_ingest` with `new: true`) files
+one PDF as a work OpenAlex doesn't have: a tech report, a thesis, the long
+version of a conference paper. It's the human's word, so nothing is looked up:
+
+- The key is a freshly minted `PKB-` key.
+- `year` is required and is the human's. `title` defaults to the PDF's Title
+  field, or else the title read from page 1, and `discrepancies` says so (and
+  says when the title isn't on page 1).
+- `hal` takes a HAL ID or URL (`hal-00637048`, `https://hal.science/hal-00637048v1`).
+  The meta file records the ID without its version, in `ids.hal`; the version
+  the human named goes in `identifiedBy` and `versionFrom`. A HAL ID the
+  library already files is an error, and nothing moves.
+- `version`: `techreport` (the `Tech report` tag), `preprint` or `published`.
+- No authors, references or venue: without OpenAlex there are no IDs for
+  Person, Organization or Venue thoughts (CLAUDE.md, rule 7). The abstract, if
+  one is clipped, comes from the PDF.
+- The same PDF again (same SHA-256) is `exists`, as for any PDF.
+
+The writes are those of any ingest, in the same order. A crash before the meta
+file leaves a PDF under a key nothing points to; the next run mints another
+key, and never reuses that one. To say the new work is another version of a
+work in OpenAlex, link the two with `pubkb_link_same_work`.
 
 **A second PDF of the same work** (same key, different SHA-256) replaces the
 first only when it's an upgrade: the new PDF is the `published` version and the
@@ -325,9 +363,9 @@ pointing its own domain at your machine (DNS rebinding).
 
 | Group | Tags | Meaning |
 |---|---|---|
-| Status (Publication) | `Verified`, `Resolved`, `Unresolved` | Verified: PDF on disk, matched to OpenAlex/arXiv, SHA-256 recorded. Resolved: has an OpenAlex ID or DOI, no PDF. Unresolved: raw citation string only. |
+| Status (Publication) | `Verified`, `Resolved`, `Unresolved` | Verified: PDF on disk, matched to OpenAlex/arXiv (or filed as a `PKB-` work on the human's word), SHA-256 recorded. Resolved: has an OpenAlex ID or DOI, no PDF. Unresolved: raw citation string only. |
 | Status (Person / Org) | `Verified` | Person: has a confirmed ORCID. Organization: has a ROR ID. |
-| Version | `Preprint`, `Published`, `Reprint` | Which version the on-disk PDF is; one at a time. The thought itself stands for the work, every version. |
+| Version | `Preprint`, `Published`, `Reprint`, `Tech report` | Which version the on-disk PDF is; one at a time. The thought itself stands for the work, every version. |
 | Venue type (Venue) | `Journal`, `Conference` | From the OpenAlex source type. |
 | Year | `1936`, `2004`, … | The **earliest** public date (preprint, tech report or publication). Other dates go in `discrepancies` and the note. |
 
@@ -339,11 +377,11 @@ thoughts, so pubkb can tell it for any link, whoever made it:
 
 | Link type | Parent → child | Arrow reads | Notes |
 |---|---|---|---|
-| `Cites` | cited → citing | citing → cited | The arrow points from child to parent. Not one-way for now (see PLAN.md). |
+| `Cites` | cited → citing | citing → cited | The arrow points from child to parent. Not one-way for now (see PLAN.md). Never between two records of one work (below). |
 | `Authored` | Person → Publication | Person → Publication | Author position recorded in the note's `pubkb` block. |
 | `Affiliated` | Organization → Publication | Organization → Publication | Affiliations belong to authorships, not to people permanently. |
 | `Published in` | Venue → Publication | Publication → Venue | The published version's venue. |
-| `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. Made by `pubkb_link_same_work`, never over a link the two thoughts already have. |
+| `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. Made by `pubkb_link_same_work`, never over a link the two thoughts already have, except a Cites link with `replaceCites` (below). |
 | `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. Not made yet: pubkb has nothing that makes this link. |
 
 - **Making the types.** `pubkb init` (or the first sync that needs one) finds
@@ -361,6 +399,24 @@ thoughts, so pubkb can tell it for any link, whoever made it:
   stays untyped. Setting a link's type changes nothing else about it. TheBrain
   applies link writes a moment late (up to about 2 s), so `pubkb links --check`
   run straight after `pubkb links` may still count a few; they're done.
+- **No Cites between two records of one work.** OpenAlex sometimes lists one
+  record of a paper among another's references: the SIGPLAN Notices record of
+  a POPL paper citing its proceedings record, say. So pubkb makes no `Cites`
+  link between two works whose normalized titles are identical and that share
+  an author (by OpenAlex author ID, or failing that by surname), the same test
+  as the version policy's. Sync, `pubkb_add` and fan-out each skip the link
+  and say so in a warning (fan-out marks the row `sameWork`). A library work
+  is judged by its meta file; a stub, when its thought's name is the title, by
+  its OpenAlex record (cached, free). A link that's already there is left
+  alone.
+- **Replacing a Cites link.** TheBrain allows one link between two thoughts,
+  so `pubkb_link_same_work` refuses a pair already linked as parent and child.
+  With `replaceCites: true`, given only on the human's word that the two are one
+  work (so neither cites the other), a Cites link between them (typed `Cites`,
+  untyped between two Publications, or a jump still typed `Cites`, as when the
+  human changes the link in TheBrain) becomes the `Same work` jump. It's
+  changed in place, its relation and then its type, never deleted (CLAUDE.md,
+  rule 10). A link the human gave another type stays, flag or not.
 - **A plan without link types.** TheBrain needs a paid plan for link types;
   without one the API answers 403 `LinkTypesNeedPaidSubscription`. pubkb then
   makes its links untyped, with a warning, and `pubkb links` stops with an
@@ -390,7 +446,7 @@ authors: A… (1), A… (2)
 Anything below this line belongs to the human (or Cerebro). pubkb never edits it.
 ````
 
-The Publication block also has `version`, `aliases`, `year` and `venue` when
+The Publication block also has `version`, `hal`, `aliases`, `year` and `venue` when
 they're known, and `reprint` (the reprint's W-id and DOI) for a reprint.
 
 - **Person:** `orcid`, `openalex` (author ID).
@@ -411,7 +467,8 @@ Local (work only on the owner's machine): `PDF (local)`, `Abstract (local)`,
 `Text (local)`, all built from the config port.
 
 Public: `DOI` → `https://doi.org/<doi>`, `arXiv` → `https://arxiv.org/abs/<id>`,
-`OpenAlex` → `https://openalex.org/<W-id>`, and for a reprint `DOI (reprint)`
+`OpenAlex` → `https://openalex.org/<W-id>`, `HAL` → `https://hal.science/<HAL ID>`
+(without a version, as OpenAlex lists HAL copies), and for a reprint `DOI (reprint)`
 → the reprint's DOI (unless that URL is already attached).
 
 Local URLs appear only for files the library has (no `Text (local)` when the
@@ -443,7 +500,11 @@ publication, and the `Cites` links to and from other works the brain has.
 
 **Finding thoughts.** By the ID in `brain.thoughtId`, then by an identifier URL
 attached to a thought (TheBrain's `by-location` lookup): the work's OpenAlex
-URL, its aliases', its DOI, its arXiv URL, a reprint's DOI. For a Person, the ORCID URL comes
+URL, its aliases', its DOI, its arXiv URL, its HAL URL, a reprint's DOI, and
+for a `PKB-` work its local PDF URL (unique to its key, and its only
+identifier when it has no HAL ID). A new thought gets the first of these as its
+first attachment, so a crash before the meta file is written still leaves it
+findable. For a Person, the ORCID URL comes
 before the OpenAlex author URL; for an Organization, ROR before OpenAlex. Never
 by name (CLAUDE.md, rule 7): two authors with one name and different
 identifiers are two Person thoughts. If two thoughts carry the same identifier,
@@ -501,7 +562,8 @@ the published W-id, with the preprint's as an alias). It has:
 - a `pubkb` block with `status: resolved`, `doi`, `arxiv`, `openalex`, `aliases`
   and `year`, and no `key`, since the library has no files for it;
 - `Cites` links to and from works the library has: those it cites are its
-  parents, those citing it its children.
+  parents, those citing it its children. Not with another record of the same
+  work (see "Links").
 
 It gets no Person, Organization or Venue links and no local URLs. Adding a work
 the library or the brain already has changes nothing and reports the thought.

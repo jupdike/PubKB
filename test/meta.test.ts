@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
-import { AliasIndex, isWorkKey, listMetaKeys, readMeta, writeMeta } from '../src/core/meta.ts';
+import { AliasIndex, isWorkKey, listMetaKeys, mintPkbKey, randomPkbKey, readMeta, writeMeta } from '../src/core/meta.ts';
 import { localWorkUrls, publicWorkUrls } from '../src/core/urls.ts';
 
 test('work keys', () => {
@@ -68,10 +68,32 @@ test('local URLs use the configured port; public URLs are encoded', () => {
     text: 'http://localhost:9999/w/W1/text',
     meta: 'http://localhost:9999/w/W1/meta',
   });
-  assert.deepEqual(publicWorkUrls({ doi: '10.1002/(SICI)1097#x', arxiv: '1706.03762', openalex: 'W1' }), {
+  assert.deepEqual(publicWorkUrls({ doi: '10.1002/(SICI)1097#x', arxiv: '1706.03762', openalex: 'W1', hal: 'hal-00637048' }), {
     doi: 'https://doi.org/10.1002/(SICI)1097%23x',
     arxiv: 'https://arxiv.org/abs/1706.03762',
     openalex: 'https://openalex.org/W1',
+    hal: 'https://hal.science/hal-00637048',
   });
-  assert.deepEqual(publicWorkUrls(undefined), { doi: undefined, arxiv: undefined, openalex: undefined });
+  assert.deepEqual(publicWorkUrls(undefined), { doi: undefined, arxiv: undefined, openalex: undefined, hal: undefined });
+});
+
+test('PKB- keys: 10 Crockford base32 characters; minting skips keys the library already uses', async () => {
+  for (let i = 0; i < 200; i++) {
+    const k = randomPkbKey();
+    assert.match(k, /^PKB-[0-9A-HJKMNP-TV-Z]{10}$/);
+    assert.ok(isWorkKey(k));
+  }
+  // A fixed sequence: the first key is taken (a meta file), the second is an orphan PDF, the third is free.
+  const lib = await mkdtemp(path.join(tmpdir(), 'pubkb-mint-'));
+  try {
+    await ensureLibraryDirs(lib);
+    const seq = [0, 1, 2];
+    let n = 0;
+    const random = () => seq[Math.floor(n++ / 10)]!;
+    await writeMeta(lib, { key: 'PKB-0000000000', status: 'verified' });
+    await writeFile(libraryPaths(lib).pdf('PKB-1111111111'), '%PDF-1.4 orphan');
+    assert.equal(await mintPkbKey(lib, random), 'PKB-2222222222');
+  } finally {
+    await rm(lib, { recursive: true, force: true });
+  }
 });

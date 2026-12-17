@@ -176,7 +176,14 @@ export class FakeBrain {
       if (method === 'PATCH') {
         const l = this.links.find((x) => x.id === a);
         if (!l) return notFound;
-        for (const op of body as { op: string; path: string; value: unknown }[]) {
+        const ops = body as { op: string; path: string; value: unknown }[];
+        // As the real API: one of thoughtIdA, thoughtIdB and relation per request.
+        if (ops.filter((op) => ['/thoughtIdA', '/thoughtIdB', '/relation'].includes(op.path)).length > 1) return json(400, 'one of thoughtIdA, thoughtIdB, relation per patch');
+        for (const op of ops) {
+          if (op.path === '/relation') {
+            l.relation = Number(op.value);
+            continue;
+          }
           if (op.path !== '/typeId') return json(400, `fake brain: no patch for ${op.path}`);
           if (op.op === 'remove') delete l.typeId;
           else {

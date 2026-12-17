@@ -7,7 +7,7 @@ import type { StubSpec } from './brain.ts';
 import { normalizeDoi } from './ids.ts';
 import type { WorkMeta } from './meta.ts';
 import { titleOf, workArxivId } from './ingest.ts';
-import { type OpenAccessLocation, openAccessLocations, shortId, type Work } from './openalex.ts';
+import { type OpenAccessLocation, openAccessLocations, shortId, type Work, workFacts } from './openalex.ts';
 import { publicWorkUrls } from './urls.ts';
 
 /**
@@ -27,6 +27,7 @@ export function stubOf(keyWork: Work, o: { preprint?: Work; key?: string; aliase
     aliases: (o.aliases ?? []).filter((x) => x !== key),
     ...(year ? { year } : {}),
     references: (keyWork.referenced_works ?? []).map(shortId),
+    authors: workFacts(keyWork).authors,
   };
   const openAccess = openAccessLocations(keyWork, o.preprint);
   const abs = publicWorkUrls({ arxiv }).arxiv;

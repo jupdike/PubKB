@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -71,7 +71,16 @@ const W300 = work('W300', 'Counting Nothing Carefully in Synthetic Graphs', {
   locations: [{ source: JOURNAL, is_published: true, doi: 'https://doi.org/10.5555/jsr.2022.7' }, arxivLoc('2103.00003')],
 });
 const W800 = work('W800', 'Another Record of the Same Study', { doi: 'https://doi.org/10.7777/same.8' });
-const WORKS = new Map([W300, W500, W600, W700, W800].map((w) => [w.id.slice(w.id.lastIndexOf('/') + 1), w]));
+/**
+ * Another record of W200 (a journal's issue of the proceedings, say): the same title, an author in common,
+ * and, as OpenAlex sometimes has it, W200 among its references.
+ */
+const W900 = work('W900', 'Edges we never drew.', {
+  doi: 'https://doi.org/10.7777/notices.9',
+  authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ada Lovelace', orcid: null }, institutions: [] }],
+  referenced_works: ['https://openalex.org/W200', 'https://openalex.org/W100'],
+});
+const WORKS = new Map([W300, W500, W600, W700, W800, W900].map((w) => [w.id.slice(w.id.lastIndexOf('/') + 1), w]));
 const AUTHORS: Record<string, { id: string; orcid: string | null }> = {
   A1: { id: 'https://openalex.org/A1', orcid: `https://orcid.org/${ADA_ORCID}` },
   A2: { id: 'https://openalex.org/A2', orcid: null },
@@ -591,12 +600,39 @@ test('pubkb_link_same_work: a jump between two Publications, once; never over an
     const typed = await h.call('pubkb_link_same_work', { a: 'W500', b: 'W800' });
     assert.deepEqual([typed.result, typed.usage.thebrain.writes, h.brain.linkTypeOf(a.thoughtId, b.thoughtId)], ['exists', 1, 'Same work']);
 
-    // W200 cites W500: a parent-child link already, which pubkb won't turn into a jump.
+    // W200 cites W500: a parent-child link already, which pubkb won't turn into a jump on its own.
+    const w200 = await h.thoughtOf('W200');
     const cites = await h.call('pubkb_link_same_work', { a: 'W200', b: 'W500' });
     assert.equal(cites.result, 'refused');
-    assert.equal(h.brain.linkBetween(await h.thoughtOf('W200'), a.thoughtId)?.relation, 1);
-    assert.equal(h.brain.linkTypeOf(await h.thoughtOf('W200'), a.thoughtId), 'Cites');
+    assert.match(cites.reason, /replaceCites: true/);
+    assert.equal(h.brain.linkBetween(w200, a.thoughtId)?.relation, 1);
+    assert.equal(h.brain.linkTypeOf(w200, a.thoughtId), 'Cites');
     assert.equal((await h.call('pubkb_link_same_work', { a: 'W100', b: 'W101' })).result, 'refused');
+
+    // On the human's word, the Cites link becomes the Same work jump: the same link, changed in place.
+    const linkId = h.brain.linkBetween(w200, a.thoughtId)!.id;
+    const count = h.brain.links.length;
+    const replaced = await h.call('pubkb_link_same_work', { a: 'W200', b: 'W500', replaceCites: true });
+    assert.equal(replaced.result, 'replaced');
+    const after = h.brain.linkBetween(w200, a.thoughtId)!;
+    assert.deepEqual([after.id, after.relation, h.brain.linkTypeOf(w200, a.thoughtId), h.brain.links.length], [linkId, 3, 'Same work', count]);
+    const replacedAgain = await h.call('pubkb_link_same_work', { a: 'W200', b: 'W500', replaceCites: true });
+    assert.deepEqual([replacedAgain.result, replacedAgain.usage.thebrain.writes], ['exists', 0]);
+
+    // A jump the human made from a Cites link in TheBrain keeps the type Cites: replaceCites retypes it.
+    after.typeId = h.brain.linkTypes.find((t) => t.name === 'Cites')!.id;
+    assert.equal((await h.call('pubkb_link_same_work', { a: 'W200', b: 'W500' })).result, 'refused');
+    assert.equal((await h.call('pubkb_link_same_work', { a: 'W200', b: 'W500', replaceCites: true })).result, 'replaced');
+    assert.deepEqual([after.relation, h.brain.linkTypeOf(w200, a.thoughtId)], [3, 'Same work']);
+
+    // A parent-child link the human gave a type of their own stays, replaceCites or not.
+    const w100 = await h.thoughtOf('W100');
+    const mine = h.brain.addLinkType('Extends');
+    await h.brain.client.createLink(BRAIN_ID, { thoughtIdA: w100, thoughtIdB: b.thoughtId, relation: 1, typeId: mine });
+    const theirs = await h.call('pubkb_link_same_work', { a: 'W100', b: 'W800', replaceCites: true });
+    assert.equal(theirs.result, 'refused');
+    assert.match(theirs.reason, /"Extends"/);
+    assert.deepEqual([h.brain.linkBetween(w100, b.thoughtId)?.relation, h.brain.linkTypeOf(w100, b.thoughtId)], [1, 'Extends']);
   } finally {
     await h.cleanup();
   }
@@ -715,5 +751,74 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.match(stderr, /pubkb mcp: serving the library/);
   } finally {
     await repo.cleanup();
+  }
+});
+
+test('two records of one work (same title, a shared author) get no Cites link: not by add, sync or fan-out', async () => {
+  const h = await harness();
+  try {
+    const w200 = await h.thoughtOf('W200');
+    const w100 = await h.thoughtOf('W100');
+    // W900 lists W200 among its references, but it is W200 under another record.
+    const r = await h.call('pubkb_add', { identifier: 'W900' });
+    assert.equal(r.result, 'created');
+    assert.equal(h.brain.linkBetween(r.thoughtId, w200), undefined);
+    assert.ok(r.brain.warnings.some((x: string) => /no Cites link with W200: the same title and a shared author/.test(x)), JSON.stringify(r.brain));
+    assert.equal(h.brain.linkTypeOf(w100, r.thoughtId), 'Cites', 'a work it really cites is linked as before');
+
+    // A sync of the library work whose meta file lists the other record makes no link either.
+    const meta = await readMeta(h.lib, 'W200');
+    await writeMeta(h.lib, { ...meta, references: [...(meta.references ?? []), 'W900'] });
+    const synced = await h.writer().syncWork('W200');
+    assert.equal(h.brain.linkBetween(r.thoughtId, w200), undefined);
+    assert.ok(synced.warnings.some((x) => /no Cites link with W900/.test(x)), synced.warnings.join('\n'));
+
+    // Fan-out: the reference is flagged in the preview, and with write the link is skipped.
+    const preview = await h.call('pubkb_expand_references', { work: 'W900' });
+    const row = preview.works.find((x: { openalex: string }) => x.openalex === 'W200');
+    assert.deepEqual([row.outcome, row.sameWork], ['in-library', true]);
+    const written = await h.call('pubkb_expand_references', { work: 'W900', write: true });
+    assert.equal(written.works.find((x: { openalex: string }) => x.openalex === 'W200').link, 'skipped');
+    assert.equal(h.brain.linkBetween(r.thoughtId, w200), undefined);
+
+    // So Same work links them at once.
+    assert.equal((await h.call('pubkb_link_same_work', { a: 'W900', b: 'W200' })).result, 'linked');
+    assert.equal(h.brain.linkTypeOf(r.thoughtId, w200), 'Same work');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_ingest new: a PKB- work with its HAL ID, found by that ID, linked Same work to its conference version', { skip: noPoppler }, async () => {
+  const h = await harness();
+  try {
+    const pdf = makePdf({ pages: [['Edges We Never Drew', 'Ada Lovelace', 'Long version', 'Abstract', 'We draw no edges, at length.', '1 Introduction', 'Body text.']] });
+    await writeFile(path.join(h.paths.review, 'long.pdf'), pdf);
+    await writeFile(path.join(h.paths.review, 'long.md'), '# Review: long.pdf\n');
+    const before = h.openalexFetch.calls.length;
+
+    assert.match((await h.call('pubkb_ingest', { path: 'ingest/review/long.pdf', year: 2011 })).error, /only go with new: true/);
+    assert.match((await h.call('pubkb_ingest', { path: 'ingest/review/long.pdf', new: true })).error, /needs the work's year from the human \(year\)/);
+
+    const r = await h.call('pubkb_ingest', { path: 'ingest/review/long.pdf', new: true, year: 2011, title: 'Edges We Never Drew', hal: 'hal-00637048v1', version: 'techreport' });
+    const [x] = r.results;
+    assert.equal(x.result, 'added', JSON.stringify(x));
+    assert.match(x.key, /^PKB-/);
+    assert.ok(x.thoughtId);
+    assert.equal(h.openalexFetch.calls.length, before, 'no OpenAlex lookup');
+    assert.deepEqual(await readdir(h.paths.review), [], 'the PDF and its note left review/');
+
+    // The HAL ID, its URL and the key all name the work.
+    for (const ref of ['hal-00637048', 'https://hal.science/hal-00637048v1', x.key]) {
+      const got = await h.call('pubkb_get', { work: ref });
+      assert.deepEqual([got.key, got.thoughtId], [x.key, x.thoughtId], ref);
+    }
+    assert.deepEqual(h.brain.tagsOf(x.thoughtId), ['2011', 'Tech report', 'Verified']);
+
+    const same = await h.call('pubkb_link_same_work', { a: x.key, b: 'W200' });
+    assert.equal(same.result, 'linked');
+    assert.equal(h.brain.linkTypeOf(x.thoughtId, await h.thoughtOf('W200')), 'Same work');
+  } finally {
+    await h.cleanup();
   }
 });

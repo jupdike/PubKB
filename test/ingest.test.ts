@@ -15,7 +15,7 @@ import { AliasIndex, readMeta } from '../src/core/meta.ts';
 import { OpenAlexClient, type Work } from '../src/core/openalex.ts';
 import { popplerVersion } from '../src/core/pdftotext.ts';
 import { makePdf } from '../src/core/synthetic-pdf.ts';
-import { BrainWriter } from '../src/core/brain.ts';
+import { BrainWriter, pubkbBlockOf } from '../src/core/brain.ts';
 import { FakeBrain } from './fake-brain.ts';
 import { atomEntry, atomFeed, BRAIN_ID, fakeFetch, json, scramble } from './helpers.ts';
 
@@ -742,6 +742,81 @@ test('pubkb reprint: a filed work moves to the original key; old URLs stay; a cr
     one(await h.run(), 'added');
     await assert.rejects(fileAsReprint(h.ctx, 'W700', 'W200'), /already has a PDF of W200 \(published\)/);
     assert.ok(existsSync(path.join(h.lib, 'data', 'meta', 'W700.json')));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('--new: a PDF OpenAlex lacks is filed under a minted PKB- key, with the human\'s year, HAL ID and version', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [BY_TITLE]));
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+    const report = () =>
+      makePdf({
+        pages: [
+          ['Pebbles on an Infinite Beach of Numbers', 'Ada Lovelace', 'Long version, technical report', 'Abstract', 'Pebbles, counted at length.', '1 Introduction', ...body(4)],
+          ['References', '[1] doi:10.9999/cited.2'],
+        ],
+      });
+    // The conference version, identified by its title.
+    await h.drop('short.pdf', report());
+    const r = one(await h.run(), 'added');
+    assert.equal(r.key, 'W400');
+
+    // The long version, filed as a separate work on the human's word.
+    const calls = h.openalexCalls.length;
+    const long = makePdf({ pages: [['Pebbles on an Infinite Beach of Numbers', 'Ada Lovelace', 'Long version', 'Abstract', 'Pebbles, counted at greater length.', '1 Introduction', ...body(9)]] });
+    const file = await h.drop('long-version.pdf', long);
+    const added = one(await h.run(file, { newWork: { year: 2011, hal: 'https://hal.science/hal-00637048v1', version: 'techreport' } }), 'added');
+    assert.match(added.key, /^PKB-[0-9A-HJKMNP-TV-Z]{10}$/);
+    assert.equal(added.version, 'techreport');
+    assert.equal(added.identifiedBy, "--new (the human's word: a work OpenAlex doesn't have), HAL hal-00637048v1");
+    assert.equal(h.openalexCalls.length, calls, 'no OpenAlex lookup');
+    assert.equal(added.sourceRemoved, true);
+    const meta = await readMeta(h.lib, added.key);
+    assert.deepEqual(meta.ids, { hal: 'hal-00637048' });
+    assert.deepEqual([meta.title, meta.year, meta.years, meta.status, meta.authors, meta.references], ['Pebbles on an Infinite Beach of Numbers', 2011, { techreport: 2011 }, 'verified', [], []]);
+    assert.deepEqual(meta.discrepancies, ["Title read from the PDF's page 1; the human gave none."]);
+    assert.notEqual(meta.abstract?.public, true, 'an abstract from the PDF is never public');
+    assert.ok(existsSync(path.join(h.lib, 'data', 'pdf', `${added.key}.pdf`)));
+
+    // The brain: Verified, Tech report and the year; HAL and local URLs; no OpenAlex URL.
+    assert.ok(added.brain && !('error' in added.brain) && added.brain.created);
+    const id = added.brain.thoughtId;
+    assert.deepEqual(brain.tagsOf(id), ['2011', 'Tech report', 'Verified']);
+    const urls = brain.urlsOf(id);
+    assert.ok(urls.includes('HAL https://hal.science/hal-00637048'), urls.join('\n'));
+    assert.ok(urls.includes(`PDF (local) http://localhost:8780/w/${added.key}/pdf`));
+    assert.ok(!urls.some((u) => u.startsWith('OpenAlex')));
+    assert.equal(pubkbBlockOf(brain.notes.get(id)!), `key: ${added.key}\nstatus: verified\nversion: techreport\nhal: hal-00637048\nyear: 2011`);
+    assert.equal(brain.ofType('Person').length + brain.ofType('Venue').length > 0, true, 'W400 has its people; the PKB work adds none');
+
+    // The same PDF again: exists, and nothing written anywhere.
+    const writes = brain.client.usage.writes;
+    const again = await h.drop('again.pdf', long);
+    assert.deepEqual(one(await h.run(again, { newWork: { year: 2011 } }), 'exists').key, added.key);
+    assert.equal(brain.client.usage.writes, writes);
+    await rm(again);
+
+    // Another PDF with the same HAL ID: refused, nothing moved.
+    const other = await h.drop('other.pdf', makePdf({ pages: [['Pebbles Again', 'Ada Lovelace', ...body(3)]] }));
+    const refused = one(await h.run(other, { newWork: { year: 2011, hal: 'hal-00637048' } }), 'error');
+    assert.match(refused.message, new RegExp(`already files hal-00637048 as ${added.key}`));
+    assert.ok(existsSync(other));
+
+    // Mistakes in the call change nothing.
+    await assert.rejects(h.run(other, { newWork: { year: Number.NaN } }), /needs the work's year/);
+    await assert.rejects(h.run(other, { newWork: { year: 2011, version: 'reprint' } }), /techreport, preprint, published/);
+    await assert.rejects(h.run(other, { newWork: { year: 2011, hal: 'hal-123' } }), /isn't a HAL ID/);
+    await assert.rejects(h.run(other, { newWork: { year: 2011 }, id: 'W400' }), /neither --id nor --reprint-of/);
+    await assert.rejects(h.run(h.paths.ingest, { newWork: { year: 2011 } }), /one PDF/);
+    assert.ok(existsSync(other));
+
+    // A title from the human wins, and the work resolves by its HAL ID, by key, and survives a resync.
+    const titled = one(await h.run(other, { newWork: { year: 2012, title: 'Pebbles Again: A Thesis' } }), 'added');
+    assert.deepEqual((await readMeta(h.lib, titled.key)).discrepancies, ["The title isn't on page 1."]);
+    assert.notEqual(titled.key, added.key);
   } finally {
     await h.cleanup();
   }

@@ -22,11 +22,13 @@ export function localWorkUrls(config: Pick<Config, 'port'>, key: string): Record
   };
 }
 
-export function publicWorkUrls(ids: WorkMeta['ids'] = {}): { doi?: string; arxiv?: string; openalex?: string } {
+export function publicWorkUrls(ids: WorkMeta['ids'] = {}): { doi?: string; arxiv?: string; openalex?: string; hal?: string } {
   return {
     doi: ids.doi ? `https://doi.org/${encodePath(ids.doi)}` : undefined,
     arxiv: ids.arxiv ? `https://arxiv.org/abs/${encodePath(ids.arxiv)}` : undefined,
     openalex: ids.openalex ? `https://openalex.org/${encodeURIComponent(ids.openalex)}` : undefined,
+    // Without a version, HAL serves the latest; OpenAlex lists HAL copies the same way.
+    hal: ids.hal ? `https://hal.science/${encodeURIComponent(ids.hal)}` : undefined,
   };
 }
 

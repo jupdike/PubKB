@@ -13,14 +13,14 @@ import type { ArxivClient } from './core/arxiv.ts';
 import { BrainWriter, statusOf } from './core/brain.ts';
 import type { Config } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
-import { normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle } from './core/ids.ts';
-import { ingest, titleOf } from './core/ingest.ts';
+import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './core/ids.ts';
+import { ingest, type NewWork, titleOf } from './core/ingest.ts';
 import { byCitations, frontierCandidates, frontierPool, rankFrontier, stubOf } from './core/fanout.ts';
 import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
 import { libraryPaths } from './core/library.ts';
-import type { WorkMeta } from './core/meta.ts';
+import { type PdfVersion, readMeta, type WorkMeta } from './core/meta.ts';
 import type { OpenAccessLocation, OpenAlexClient } from './core/openalex.ts';
-import { isPreprintOnly, shortId, type Work } from './core/openalex.ts';
+import { isPreprintOnly, shortId, type Work, workFacts } from './core/openalex.ts';
 import type { TheBrainClient } from './core/thebrain.ts';
 import { localWorkUrls, publicWorkUrls } from './core/urls.ts';
 import {
@@ -355,18 +355,37 @@ export class PubkbTools {
     return a.write ? this.#serial(run) : run();
   }
 
-  async ingest(a: { path?: string; id?: string; reprintOf?: string }) {
+  async ingest(a: { path?: string; id?: string; reprintOf?: string; new?: boolean; year?: number; title?: string; hal?: string; version?: string }) {
     return this.#serial(() =>
       this.#metered(async () => {
         const lib = this.#ctx.config.libraryDir;
         const target = a.path ? (path.isAbsolute(a.path) ? a.path : path.join(lib, a.path)) : undefined;
         const writer = this.#writerOrReason();
+        const extras = (['year', 'title', 'hal', 'version'] as const).filter((k) => a[k] !== undefined);
+        if (!a.new && extras.length) throw new ToolError(`${extras.join(', ')} only go with new: true.`);
+        if (a.new && !a.path) throw new ToolError('new files one PDF: give its path.');
+        const newWork: NewWork | undefined = a.new
+          ? {
+              year: a.year ?? NaN,
+              ...(a.title !== undefined ? { title: a.title } : {}),
+              ...(a.hal ? { hal: a.hal } : {}),
+              ...(a.version ? { version: a.version as PdfVersion } : {}),
+            }
+          : undefined;
         let results;
         try {
-          results = await ingest(target, { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id: a.id, reprintOf: a.reprintOf });
+          results = await ingest(
+            target,
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            { id: a.id, reprintOf: a.reprintOf, ...(newWork ? { newWork } : {}) },
+          );
         } catch (err) {
           if (isUnreachable(err)) throw err;
-          throw new ToolError((err as Error).message.replace('--id names one work', 'id names one work'));
+          throw new ToolError(
+            (err as Error).message
+              .replace('--id names one work', 'id names one work')
+              .replace(/--(new|year|title|hal|version|id|reprint-of)\b/g, (_, f: string) => (f === 'reprint-of' ? 'reprintOf' : f)),
+          );
         }
         return {
           results: results.map((r) => ({ ...r, ...('brain' in r && r.brain && 'thoughtId' in r.brain ? { thoughtId: r.brain.thoughtId } : {}) })),
@@ -463,7 +482,7 @@ export class PubkbTools {
     );
   }
 
-  async linkSameWork(a: { a: string; b: string }) {
+  async linkSameWork(a: { a: string; b: string; replaceCites?: boolean }) {
     return this.#serial(() =>
       this.#metered(async () => {
         const writer = this.#writerOrReason();
@@ -472,7 +491,7 @@ export class PubkbTools {
         for (const [w, r] of [[wa, a.a], [wb, a.b]] as const) {
           if (!w.thoughtId) throw new ToolError(`${r} has no thought in the brain yet. Run pubkb sync ${w.key ?? ''}`.trim());
         }
-        const r = await writer.linkSameWork(wa.thoughtId!, wb.thoughtId!);
+        const r = await writer.linkSameWork(wa.thoughtId!, wb.thoughtId!, { replaceCites: a.replaceCites === true });
         return { ...r, a: summary(wa), b: summary(wb) };
       }),
     );
@@ -591,6 +610,9 @@ export class PubkbTools {
 
     const rows: ExpandRow[] = [];
     const warnings = new Set<string>();
+    // The expanded work's title and authors: its meta file, or its OpenAlex record (cached, free).
+    const record = !w.meta && w.ids.openalex ? await this.#ctx.openalex.getWorkById(w.ids.openalex).catch(() => undefined) : undefined;
+    const self: WorkFacts = w.meta ? { title: w.meta.title, authors: w.meta.authors } : record ? workFacts(record) : { title: w.title };
     // limit counts every work outside the library, stubs already in the brain included, so the same
     // call twice covers the same works: the second run makes nothing (CLAUDE.md, rule 5).
     let taken = 0;
@@ -629,7 +651,17 @@ export class PubkbTools {
         }
       }
       if (thoughtId) row.thoughtId = thoughtId;
-      if (writer && thoughtId) {
+      const other: WorkFacts | undefined = work
+        ? workFacts(work)
+        : item.key
+          ? await readMeta(this.#ctx.config.libraryDir, item.key).then((m) => ({ title: m.title, authors: m.authors }), () => undefined)
+          : undefined;
+      if (other && likelySameWork(self, other)) {
+        row.sameWork = true;
+        row.reason = 'the same title and a shared author: most likely another record of this work, so no Cites link. If it is, pubkb_link_same_work.';
+      }
+      if (writer && thoughtId && row.sameWork) row.link = 'skipped';
+      else if (writer && thoughtId) {
         const [cited, citing] = direction === 'references' ? [thoughtId, w.thoughtId!] : [w.thoughtId!, thoughtId];
         const l = await writer.linkCites(cited, citing);
         row.link = l.typed ? 'typed' : l.result;
@@ -799,8 +831,10 @@ interface ExpandRow {
   /** A preprint record, stubbed under its own W-id. */
   preprint?: boolean;
   openAccess?: OpenAccessLocation[];
+  /** Another record of the work expanded (same title, a shared author): no Cites link is made with it. */
+  sameWork?: boolean;
   /** With write: the Cites link between this work and the one expanded. */
-  link?: 'linked' | 'exists' | 'typed' | 'refused';
+  link?: 'linked' | 'exists' | 'typed' | 'refused' | 'skipped';
   reason?: string;
 }
 

@@ -158,6 +158,7 @@ async function workPage(libraryDir: string, key: string): Promise<string> {
     ['DOI', urls.doi && link(urls.doi, meta.ids!.doi!)],
     ['arXiv', urls.arxiv && link(urls.arxiv, meta.ids!.arxiv!)],
     ['OpenAlex', urls.openalex && link(urls.openalex, meta.ids!.openalex!)],
+    ['HAL', urls.hal && link(urls.hal, meta.ids!.hal!)],
     ['Also known as', meta.aliases?.length ? meta.aliases.map((a) => `<code>${esc(a)}</code>`).join(', ') : undefined],
     ['Text', meta.text?.status === 'unavailable' ? 'unavailable (no usable text layer: scanned, or undecodable fonts)' : undefined],
   ];

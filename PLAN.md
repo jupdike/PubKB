@@ -73,7 +73,7 @@ Each phase ends with something that works on its own.
       only when it upgrades a preprint to the published version. The preprint's
       PDF is kept in `ingest/review/`. Anything else (another arXiv revision,
       say) goes to review for the human.
-- [x] **Version tag `Revised`** (not built yet): a fourth Version value, for a
+- [x] **Version tag `Revised`** (not built yet): a fifth Version value (after `Tech report`), for a
       PDF its author revised after publication, sometimes under a new title.
       First case: Tromp's "Functional Bits: Lambda Calculus based Algorithmic
       Information Theory" (2026), filed under W43882553, his 2007 chapter
@@ -146,6 +146,25 @@ Each phase ends with something that works on its own.
 - [x] **`PUBKB_BRAIN_ID`** overrides `pubkb-brain.txt`, as `PUBKB_LIBRARY_DIR`
       overrides `libraryDir`, so a scratch library and a scratch brain can be
       tried end to end without touching the real ones.
+
+- [x] **`PKB-` works: `--new`, on the human's word.** A PDF OpenAlex
+      doesn't have (first case: Balabonski's long HAL version of "A Unified
+      Approach to Fully Lazy Sharing", hal-00637048) is filed with `pubkb
+      ingest <pdf> --new` (MCP `new: true`) under a minted `PKB-` key. The year
+      is the human's (required); the title is theirs or the PDF's; a HAL ID is
+      its identifier (`ids.hal`, a `HAL` URL attachment, a work reference).
+      `version: "techreport"` is a Version of its own, tag `Tech report`. No
+      OpenAlex lookup, so no authors (no IDs for Person thoughts), references or
+      venue. Never automatic: identification still sends unknown PDFs to review.
+- [x] **No Cites between two records of one work.** OpenAlex can list one
+      record of a paper among another's references (the SIGPLAN Notices record
+      W2091382363 of a POPL '12 paper cites the proceedings record W4241544125).
+      pubkb makes no `Cites` link between two works whose normalized titles are
+      identical and that share an author (the version policy's test), in sync,
+      `pubkb_add` and fan-out, and warns instead. For a link already there,
+      `pubkb_link_same_work` with `replaceCites` (the human's word) turns it
+      into the `Same work` jump in place: a PATCH of its relation and type, no
+      delete. A link the human gave another type is never touched.
 
 ## Open decisions
 

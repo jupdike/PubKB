@@ -25,6 +25,7 @@ import {
   normalizeOrcid,
   normalizeTitle,
   parseWorkRef,
+  type WorkFacts,
 } from './ids.ts';
 import { type EntityKind, OpenAlexCache } from './openalex-cache.ts';
 
@@ -605,6 +606,17 @@ export function shortId(id: string): string {
 export function isPreprintOnly(work: Work): boolean {
   if (work.type !== 'preprint') return false;
   return !(work.locations ?? []).some((l) => l.is_published && l.source?.type !== 'repository');
+}
+
+/** A work's title and authors, for likelySameWork. */
+export function workFacts(w: Work): WorkFacts {
+  return {
+    title: (w.title ?? w.display_name ?? '').replace(/<[^>]+>/g, ' '),
+    authors: (w.authorships ?? []).map((a) => ({
+      ...(a.author.id ? { openalex: shortId(a.author.id) } : {}),
+      ...(a.author.display_name || a.raw_author_name ? { name: (a.author.display_name ?? a.raw_author_name)! } : {}),
+    })),
+  };
 }
 
 /** True when two works share an author: by OpenAlex author ID, or failing that by surname. */

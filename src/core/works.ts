@@ -6,7 +6,7 @@
 // TheBrain's search does). Never by name or title.
 
 import { type StatusTag, parseBlock, pubkbBlockOf, statusOf } from './brain.ts';
-import { normalizeArxiv, normalizeDoi, normalizeOpenAlexId, parseWorkRef } from './ids.ts';
+import { normalizeArxiv, normalizeDoi, normalizeHal, normalizeOpenAlexId, parseWorkRef } from './ids.ts';
 import { isWorkKey, listMetaKeys, readMeta, type WorkMeta } from './meta.ts';
 import type { OpenAlexCache } from './openalex-cache.ts';
 import type { Attachment, TheBrainClient } from './thebrain.ts';
@@ -28,7 +28,11 @@ export type ParsedRef =
   | { kind: 'key'; key: string }
   | { kind: 'openalex'; id: string }
   | { kind: 'doi'; doi: string }
-  | { kind: 'arxiv'; id: string };
+  | { kind: 'arxiv'; id: string }
+  | { kind: 'hal'; id: string };
+
+/** A work's identifiers, as the library and the brain record them. */
+export type WorkIds = { openalex?: string; doi?: string; arxiv?: string; hal?: string };
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -38,7 +42,10 @@ export function parseReference(ref: string): ParsedRef | undefined {
   if (GUID.test(r)) return { kind: 'thought', id: r.toLowerCase() };
   if (isWorkKey(r.toUpperCase()) && r.toUpperCase().startsWith('PKB-')) return { kind: 'key', key: r.toUpperCase() };
   const w = parseWorkRef(r);
-  if (!w) return undefined;
+  if (!w) {
+    const hal = normalizeHal(r);
+    return hal ? { kind: 'hal', id: hal } : undefined;
+  }
   return w.kind === 'openalex' ? { kind: 'openalex', id: w.id } : w.kind === 'doi' ? { kind: 'doi', doi: w.doi } : { kind: 'arxiv', id: w.id };
 }
 
@@ -55,7 +62,7 @@ export interface ThoughtView {
   children: number;
   jumps: number;
   urls: { name: string; url: string }[];
-  ids: { openalex?: string; doi?: string; arxiv?: string };
+  ids: WorkIds;
   aliases: string[];
 }
 
@@ -84,6 +91,7 @@ export async function viewThought(b: BrainAccess, id: string): Promise<ThoughtVi
       ...pick('openalex', (block.openalex && normalizeOpenAlexId(block.openalex, 'W')) || fromUrls.openalex),
       ...pick('doi', (block.doi && normalizeDoi(block.doi)) || fromUrls.doi),
       ...pick('arxiv', (block.arxiv && normalizeArxiv(block.arxiv)) || fromUrls.arxiv),
+      ...pick('hal', (block.hal && normalizeHal(block.hal)) || fromUrls.hal),
     },
     aliases: block.aliases ? block.aliases.split(/[,\s]+/).filter(Boolean) : [],
   };
@@ -97,7 +105,7 @@ export interface ResolvedWork {
   status?: Status;
   title?: string;
   year?: number;
-  ids: { openalex?: string; doi?: string; arxiv?: string };
+  ids: WorkIds;
   aliases: string[];
   /** Where it was found: the library (a meta file) or the brain only (a stub). */
   in: 'library' | 'brain';
@@ -171,9 +179,9 @@ export async function resolveWork(ref: string, ctx: ResolveContext): Promise<Res
   }
   // A thought the library has, whose meta file doesn't record its ID yet.
   const meta = metas.filter((m) =>
-    (['openalex', 'doi', 'arxiv'] as const).some((k) => {
+    (['openalex', 'doi', 'arxiv', 'hal'] as const).some((k) => {
       const v = view.ids[k];
-      return v !== undefined && libraryMatch(m, k === 'openalex' ? { kind: k, id: v } : k === 'doi' ? { kind: k, doi: v } : { kind: k, id: v });
+      return v !== undefined && libraryMatch(m, k === 'doi' ? { kind: k, doi: v } : { kind: k, id: v });
     }),
   );
   if (meta.length === 1) return { ...(await fromMeta(meta[0]!, ctx, `${by}, then its identifiers in the library`)), thoughtId: view.thoughtId, thought: view };
@@ -195,7 +203,7 @@ async function fromMeta(m: WorkMeta, ctx: ResolveContext, resolvedBy: string): P
   // Not synced yet: the thought may still be findable by the work's identifiers.
   if (!thoughtId && ctx.brain) {
     const pub = publicWorkUrls(m.ids);
-    const urls = [...[m.key, ...(m.aliases ?? [])].filter((k) => k.startsWith('W')).map((k) => `https://openalex.org/${k}`), pub.doi, pub.arxiv];
+    const urls = [...[m.key, ...(m.aliases ?? [])].filter((k) => k.startsWith('W')).map((k) => `https://openalex.org/${k}`), pub.doi, pub.arxiv, pub.hal];
     const found = await thoughtsByUrls(ctx.brain, urls.filter((u): u is string => Boolean(u))).catch(() => ({ ids: [] as string[] }));
     if (found.ids.length === 1) thoughtId = found.ids[0];
   }
@@ -224,6 +232,8 @@ function libraryMatch(m: WorkMeta, r: ParsedRef): boolean {
       return m.ids?.doi === r.doi;
     case 'arxiv':
       return m.ids?.arxiv === r.id;
+    case 'hal':
+      return m.ids?.hal === r.id;
     case 'thought':
       return m.brain?.thoughtId?.toLowerCase() === r.id;
   }
@@ -234,7 +244,7 @@ function describe(r: ParsedRef, where: string, m: WorkMeta, viaCache?: string): 
   if ((r.kind === 'key' || r.kind === 'openalex') && m.key !== (r.kind === 'key' ? r.key : r.id)) return `alias of ${m.key}`;
   if (r.kind === 'key' || r.kind === 'openalex') return 'work key';
   if (viaCache && !libraryMatch(m, r)) return `${r.kind} → ${viaCache} (OpenAlex cache)`;
-  return r.kind === 'doi' ? 'DOI in the meta file' : 'arXiv ID in the meta file';
+  return r.kind === 'doi' ? 'DOI in the meta file' : r.kind === 'hal' ? 'HAL ID in the meta file' : 'arXiv ID in the meta file';
 }
 
 function identityUrls(r: ParsedRef, viaCache?: string): string[] {
@@ -242,6 +252,7 @@ function identityUrls(r: ParsedRef, viaCache?: string): string[] {
   if (r.kind === 'openalex') urls.push(`https://openalex.org/${r.id}`);
   if (r.kind === 'doi') urls.push(publicWorkUrls({ doi: r.doi }).doi!);
   if (r.kind === 'arxiv') urls.push(publicWorkUrls({ arxiv: r.id }).arxiv!);
+  if (r.kind === 'hal') urls.push(publicWorkUrls({ hal: r.id }).hal!);
   if (viaCache) urls.push(`https://openalex.org/${viaCache}`);
   return urls;
 }
@@ -256,8 +267,8 @@ export async function thoughtsByUrls(b: BrainAccess, urls: string[]): Promise<{ 
 }
 
 /** A work's identifiers, read back from its URL attachments. */
-export function idsFromUrls(attachments: Attachment[] | undefined): { openalex?: string; doi?: string; arxiv?: string } {
-  const ids: { openalex?: string; doi?: string; arxiv?: string } = {};
+export function idsFromUrls(attachments: Attachment[] | undefined): WorkIds {
+  const ids: WorkIds = {};
   for (const a of attachments ?? []) {
     if (a.type !== 3 || !a.location) continue;
     const loc = /^https?:\/\//i.test(a.location) ? a.location : `https://${a.location}`;
@@ -272,6 +283,7 @@ export function idsFromUrls(attachments: Attachment[] | undefined): { openalex?:
     if (host === 'openalex.org' && !ids.openalex) ids.openalex = normalizeOpenAlexId(p, 'W');
     else if ((host === 'doi.org' || host === 'dx.doi.org') && !ids.doi) ids.doi = normalizeDoi(p);
     else if (/(^|\.)arxiv\.org$/.test(host) && !ids.arxiv) ids.arxiv = normalizeArxiv(loc);
+    else if (/(^|\.)(hal\.science|archives-ouvertes\.fr)$/.test(host) && !ids.hal) ids.hal = normalizeHal(loc);
   }
   for (const k of Object.keys(ids) as (keyof typeof ids)[]) if (!ids[k]) delete ids[k];
   return ids;

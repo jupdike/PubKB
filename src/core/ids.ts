@@ -88,6 +88,57 @@ export function parseWorkRef(value: string): WorkRef | undefined {
   return undefined;
 }
 
+/** A HAL document ID: a portal prefix (`hal`, `tel`, `inria`, `hal-lirmm`, …) and eight digits. */
+const HAL_ID = /^([a-z]+(?:-[a-z]+)*-\d{8})(?:v(\d+))?$/i;
+const HAL_HOST = /^https?:\/\/(?:[a-z0-9-]+\.)*(?:hal\.science|archives-ouvertes\.fr)\//i;
+
+/**
+ * A HAL ID (`hal-00637048`) and the version it named, if any, from a bare ID (`hal-00637048v1`) or a
+ * HAL URL (`https://hal.science/hal-00637048v1`, `…/document`, `hal.archives-ouvertes.fr`, a portal
+ * such as `inria.hal.science`). The ID is kept without its version, as arXiv IDs are.
+ */
+export function parseHal(value: string): { id: string; version?: number } | undefined {
+  const v = value.trim();
+  const bare = v
+    .replace(HAL_HOST, '')
+    .replace(/^hal:\s*/i, '')
+    .replace(/\/(?:document|file\/.*)$/i, '')
+    .replace(/\/$/, '');
+  if (bare === v && /^https?:/i.test(v)) return undefined; // a URL, but not HAL's
+  const m = HAL_ID.exec(bare);
+  if (!m) return undefined;
+  return { id: m[1]!.toLowerCase(), ...(m[2] ? { version: Number(m[2]) } : {}) };
+}
+
+export function normalizeHal(value: string): string | undefined {
+  return parseHal(value)?.id;
+}
+
+/** What two records are compared by, to tell another record of one work from a work it cites. */
+export interface WorkFacts {
+  title?: string;
+  authors?: { openalex?: string; name?: string }[];
+}
+
+/**
+ * True when two records are most likely one work: their normalized titles are identical, and they share
+ * an author, by OpenAlex author ID or failing that by surname (IDs can differ between two records of one
+ * paper). The rule the version policy uses (DATA-MODEL.md, "Work keys"). pubkb makes no Cites link
+ * between such a pair: OpenAlex sometimes lists one record of a paper among another's references.
+ */
+export function likelySameWork(a: WorkFacts, b: WorkFacts): boolean {
+  const ta = a.title ? normalizeTitle(a.title) : '';
+  if (!ta || !b.title || ta !== normalizeTitle(b.title)) return false;
+  const ids = new Set((a.authors ?? []).map((x) => x.openalex).filter(Boolean));
+  if ((b.authors ?? []).some((x) => x.openalex && ids.has(x.openalex))) return true;
+  const surname = (x: { name?: string }) => normalizeTitle(x.name ?? '').split(' ').at(-1) ?? '';
+  const surnames = new Set((a.authors ?? []).map(surname).filter(Boolean));
+  return (b.authors ?? []).some((x) => {
+    const s = surname(x);
+    return s !== '' && surnames.has(s);
+  });
+}
+
 /**
  * A title reduced for comparison: no accents, case or punctuation, single
  * spaces. Two versions of a paper match only when these are equal.
