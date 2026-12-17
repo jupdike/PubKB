@@ -32,11 +32,13 @@ All of these share `src/core/`.
   `~/Library/LaunchAgents/` at install time and never committed.
 - `pubkb mcp` — MCP server over stdio (`src/mcp.ts`, tools in `src/tools.ts`).
   Stdout is the protocol's alone: log to stderr.
-- `pubkb init` — creates the thought types and tags in the brain named in
-  `pubkb-brain.txt`, with the types under its home thought. (Link types wait for TheBrain's local API; see PLAN.md.)
+- `pubkb init` — creates the thought types, tags and link types in the brain
+  named in `pubkb-brain.txt`, with the types under its home thought.
 - `pubkb ingest [path]` — the same pipeline as the MCP tool, run from the shell.
   It writes the library, then the brain.
 - `pubkb sync [key…]` — writes works from the library to the brain.
+- `pubkb links [--check]` — gives every untyped link between pubkb's thoughts
+  its link type (DATA-MODEL.md, "Links").
 - `pubkb reprint <work> --of <original>` — re-files a work as a reprint of
   another, under the original's key (DATA-MODEL.md, "Reprints").
 - `pubkb doctor` — checks that the library and the brain agree, and reports

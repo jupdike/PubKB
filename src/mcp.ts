@@ -137,7 +137,8 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'pubkb_link_same_work',
-    description: 'A "Same work" jump link between two Publication thoughts (two versions that really are separate works). Never changes an existing link.',
+    description:
+      'A "Same work" jump link (of the link type Same work) between two Publication thoughts (two versions that really are separate works). Never changes an existing link, except to give an untyped jump between them its type.',
     inputSchema: { type: 'object', properties: { a: WORK, b: WORK }, required: ['a', 'b'] },
     readOnly: false,
     run: (t, a) => t.linkSameWork(a as { a: string; b: string }),

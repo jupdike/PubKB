@@ -74,11 +74,20 @@ Each phase ends with something that works on its own.
       PDF is kept in `ingest/review/`. Anything else (another arXiv revision,
       say) goes to review for the human.
 
-- [x] **Link types: wait for the API.** TheBrain's local API can't create
-      or list link types, so pubkb's links have no type and no name for now.
-      Which link is which follows from the types of its two thoughts
-      (Person → Publication is `Authored`, and so on), so the types can be set
-      on every existing link once the API has an endpoint for them.
+- [x] **Link types: `Cites`, `Authored`, `Affiliated`, `Published in`,
+      `Same work`.** Until TheBrain's local API had link types (v2/link-types),
+      pubkb's links had none. Which link is which follows from the types of its
+      two thoughts (Person → Publication is `Authored`, and so on), so
+      `pubkb links` gives every untyped link of those shapes its type, and sync
+      does it for the links it passes. A link with a type keeps it. Links have
+      no name of their own. `Member of` waits until something makes that link.
+- [x] **Arrows are set on the link types**, once, when pubkb creates them
+      (citing → cited, Person → Publication, Organization → Publication,
+      Publication → Venue; none for `Same work`). After that they're the
+      human's to restyle.
+- [x] **A plan without link types** (the API answers 403
+      `LinkTypesNeedPaidSubscription`): links are made untyped with a warning,
+      and `pubkb links` refuses. Nothing else changes.
 - [x] **Status and Version tags are pubkb's to change.** Changing one means
       adding the new tag and taking the old one off, which is technically a
       removal, but there's no other way to change a status. So when the
@@ -110,7 +119,5 @@ Each phase ends with something that works on its own.
 
 ## Open decisions
 
-- [ ] **Link types**, once TheBrain's local API can create them: name them
-      (`Cites`, `Authored`, `Affiliated`, `Published in`) and set them on the
-      existing links.
 
+None right now.

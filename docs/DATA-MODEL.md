@@ -65,7 +65,7 @@ library/
     ├── text/<key>.txt   pdftotext -layout output
     ├── abstract/<key>.md
     ├── meta/<key>.json  source of truth for this work (below)
-    ├── brain.json       IDs of the types and tags pubkb made in the brain (see "Writing the brain")
+    ├── brain.json       IDs of the types, tags and link types pubkb uses in the brain (see "Writing the brain")
     └── cache/
         ├── openalex/    raw OpenAlex responses (below)
         └── arxiv/       raw arXiv API responses (below)
@@ -327,9 +327,9 @@ pointing its own domain at your machine (DNS rebinding).
 
 ### Links
 
-TheBrain's local API can't create or list link types yet, so for now pubkb's
-links have **no type and no name** (PLAN.md). Each one's type follows from the
-types of its two thoughts, so it can be set later on every existing link.
+Every link pubkb makes has a **link type** and no name of its own (a link
+shows its type's name). Which type a link has follows from the types of its two
+thoughts, so pubkb can tell it for any link, whoever made it:
 
 | Link type | Parent → child | Arrow reads | Notes |
 |---|---|---|---|
@@ -338,9 +338,27 @@ types of its two thoughts, so it can be set later on every existing link.
 | `Affiliated` | Organization → Publication | Organization → Publication | Affiliations belong to authorships, not to people permanently. |
 | `Published in` | Venue → Publication | Publication → Venue | The published version's venue. |
 | `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. Made by `pubkb_link_same_work`, never over a link the two thoughts already have. |
-| `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. |
+| `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. Not made yet: pubkb has nothing that makes this link. |
 
-`pubkb init` creates the thought types and the fixed tags, and links each type
+- **Making the types.** `pubkb init` (or the first sync that needs one) finds
+  each type by name or creates it, and records its ID in `data/brain.json`. A
+  type pubkb creates gets the arrow in the table: the API's `direction` 1 for
+  parent → child, 3 for child → parent; `Same work` has none. None is one-way.
+  A type that's already there keeps the human's name, color and arrow.
+- **Typing links already there.** A link that fits a row of the table and has
+  **no type** gets that type: links pubkb made before TheBrain had link types,
+  and the human's links of the same shape. `pubkb sync` does it for the links of
+  each work it syncs, `pubkb_link_same_work` for its jump, and `pubkb links`
+  for every Publication thought in the brain (stubs included; `--check` counts
+  without changing anything). A link that already has a type keeps it, whatever
+  it is, and a link that fits no row (a Person as a child of a Publication, say)
+  stays untyped. Setting a link's type changes nothing else about it.
+- **A plan without link types.** TheBrain needs a paid plan for link types;
+  without one the API answers 403 `LinkTypesNeedPaidSubscription`. pubkb then
+  makes its links untyped, with a warning, and `pubkb links` stops with an
+  error. `pubkb doctor` reports it.
+
+`pubkb init` creates the thought types, the fixed tags and the link types, and links each type
 as a child of the brain's home thought, so the brain opens onto the types and
 through them every thought pubkb makes. It links only a type that has no link
 to the home thought, and only in `init`: a type the human moves elsewhere
@@ -452,10 +470,13 @@ there's an ORCID. An Organization needs an OpenAlex institution ID;
 moment, so a list can't tell pubkb whether it has just made a type; two runs
 close together would each make one. pubkb records the IDs of the types and tags
 it makes in `data/brain.json`, with the Brain ID, and checks them by ID (which
-doesn't lag) before it trusts a list. The file isn't tracked by git, and it can
+doesn't lag) before it trusts a list. It records the link types' IDs there
+too; a link type is found or created by name in one request, so they can't
+come out twice. The file isn't tracked by git, and it can
 be rebuilt from the brain: delete it and run `pubkb init`. If the brain has two
 types with one name and the file doesn't say which, pubkb stops and asks the
-human to delete one; `pubkb doctor` reports such duplicates.
+human to delete one; `pubkb doctor` reports such duplicates. The same goes for
+two link types with one name.
 
 ## Stubs
 

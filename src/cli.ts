@@ -24,7 +24,7 @@ Commands:
   doctor [--json]   Check Node, config, library folders, pdftotext, the port,
                     OpenAlex and TheBrain.
   serve [--quiet]   Serve the library at the local URLs the brain links to.
-  init [--json]     Create the thought types and tags in the brain.
+  init [--json]     Create the thought types, tags and link types in the brain.
   ingest [path] [--id <ref>] [--reprint-of <ref>] [--no-brain] [--json]
                     Identify and file a PDF, or every PDF in a folder
                     (default: the inbox), then write it to the brain.
@@ -38,6 +38,11 @@ Commands:
   sync [key...] [--json]
                     Write works from the library to the brain (default:
                     all of them). Safe to repeat: unchanged works write nothing.
+  links [--check] [--json]
+                    Give every untyped link between pubkb's thoughts its link
+                    type (Cites, Authored, …), judged by the types of its two
+                    thoughts. Links with a type keep it. --check: count them,
+                    change nothing.
   mcp               The MCP server, over stdio (see docs/MCP.md).
   service <action>  macOS: run pubkb serve at login (launchd user agent).
     install [--node <path>] [--print]   write the plist and load it
@@ -68,6 +73,8 @@ async function main(argv: string[]): Promise<number> {
       return initCommand(args);
     case 'sync':
       return syncCommand(args);
+    case 'links':
+      return linksCommand(args);
     case 'mcp': {
       // Stdout belongs to the protocol from here on.
       const { runMcp } = await import('./mcp.ts');
@@ -256,6 +263,7 @@ async function initCommand(args: string[]): Promise<number> {
   else {
     console.log(result.created.length ? `Created: ${result.created.join(', ')}.` : 'Nothing to create.');
     if (result.existing.length) console.log(`Already there: ${result.existing.join(', ')}.`);
+    for (const w of result.warnings ?? []) console.log(`Warning: ${w}.`);
   }
   return 0;
 }
@@ -295,6 +303,47 @@ async function syncCommand(args: string[]): Promise<number> {
     console.log(`\nTheBrain: ${writer.client.usage.reads} reads, ${writer.client.usage.writes} writes.`);
   }
   return results.some((r) => 'error' in r) ? 1 : 0;
+}
+
+async function linksCommand(args: string[]): Promise<number> {
+  const unknown = args.find((a) => a !== '--json' && a !== '--check');
+  if (unknown) {
+    console.error(`Unknown option: ${unknown}\n\n${USAGE}`);
+    return 2;
+  }
+  const config = loadConfig();
+  const writer = brainWriter(config);
+  if (typeof writer === 'string') {
+    console.error(writer);
+    return 1;
+  }
+  const check = args.includes('--check');
+  let r;
+  try {
+    r = await writer.typeLinks({ check });
+  } catch (err) {
+    console.error(brainError(err));
+    return 1;
+  }
+  if (args.includes('--json')) {
+    console.log(JSON.stringify({ ...r, requests: writer.client.usage }, null, 2));
+    return 0;
+  }
+  const counts = new Map<string, number>();
+  for (const t of r.typed) counts.set(t.type, (counts.get(t.type) ?? 0) + 1);
+  const byType = [...counts].map(([t, n]) => `${n} ${t}`).join(', ');
+  console.log(`${r.publications} Publication thoughts.`);
+  if (!r.typed.length) console.log('Every link pubkb knows has its type.');
+  else console.log(`${check ? 'Would type' : 'Typed'} ${r.typed.length} link${r.typed.length === 1 ? '' : 's'}: ${byType}.`);
+  if (r.alreadyTyped) console.log(`Already typed: ${r.alreadyTyped}.`);
+  if (r.typedOtherwise.length) {
+    console.log(`Left with the type you gave them: ${r.typedOtherwise.length}`);
+    for (const t of r.typedOtherwise.slice(0, 10)) console.log(`  ${t.type}: ${t.parent} → ${t.child}`);
+    if (r.typedOtherwise.length > 10) console.log('  …');
+  }
+  if (r.unclassified) console.log(`Left untyped (not pubkb's kind of link): ${r.unclassified}.`);
+  console.log(`\nTheBrain: ${writer.client.usage.reads} reads, ${writer.client.usage.writes} writes.`);
+  return 0;
 }
 
 /** Lines describing what a sync did. */

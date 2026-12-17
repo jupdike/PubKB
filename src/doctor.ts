@@ -15,7 +15,7 @@ import { ensureLibraryDirs } from './core/library.ts';
 import { getRateLimit } from './core/openalex.ts';
 import { extractText, popplerVersion } from './core/pdftotext.ts';
 import { makePdf } from './core/synthetic-pdf.ts';
-import { type BrainReport, brainReport, TYPES } from './core/brain.ts';
+import { type BrainReport, brainReport, LINK_TYPES, TYPES } from './core/brain.ts';
 import { TheBrainClient } from './core/thebrain.ts';
 
 export type Status = 'ok' | 'warn' | 'fail';
@@ -86,6 +86,12 @@ export async function checkBrainAgreement(config: Config, client: TheBrainClient
     const d = r.duplicateTypes.map((x) => `${x.ids.length} named ${x.name}${x.used ? ` (pubkb uses ${x.used})` : ''}`);
     checks.push(warn('Brain types', `${d.join('; ')}. Delete the extra ones in TheBrain.`));
   } else checks.push(ok('Brain types', TYPES.join(', ')));
+
+  const lt = r.missingLinkTypes;
+  if (!lt) checks.push(warn('Link types', "the brain's plan has no link types, so pubkb's links are untyped"));
+  else if (lt.length === LINK_TYPES.length) checks.push(warn('Link types', 'none yet; run pubkb init'));
+  else if (lt.length) checks.push(warn('Link types', `missing ${lt.join(', ')}; run pubkb init`));
+  else checks.push(ok('Link types', `${LINK_TYPES.join(', ')}. pubkb links --check counts links still untyped`));
 
   const problems = [
     r.notSynced.length && `${r.notSynced.length} not in the brain yet (${r.notSynced.slice(0, 5).join(', ')}${r.notSynced.length > 5 ? ', …' : ''}); run pubkb sync`,

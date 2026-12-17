@@ -6,13 +6,17 @@
 // unchanged meta file writes nothing. Thoughts are found by ID (the meta
 // file's brain.thoughtId) or by an identifier URL attached to them (OpenAlex,
 // DOI, arXiv, ORCID, ROR), never by name. pubkb never renames a thought,
-// never changes a type the human set, never touches a link the human made,
+// never changes a type the human set, never changes a link the human made
+// (beyond giving an untyped one that fits the schema its link type),
 // and never edits a note below the pubkb block. The only links it removes are
 // its own Status and Version tags, to change a status or a version: with tags,
 // changing one means taking the old tag off.
 //
-// Links carry no name or type: the local API can't create link types yet
-// (PLAN.md). Which link is which follows from the types of its two thoughts.
+// Links carry a link type (Cites, Authored, …) and no name of their own. Which
+// type a link has follows from the types of its two thoughts (linkTypeFor), so
+// pubkb also types the untyped links it finds that fit the schema: those an
+// older pubkb made before the API had link types. A link that already has a
+// type keeps it. A brain whose plan has no link types gets untyped links.
 
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -21,8 +25,19 @@ import { workParties } from './ingest.ts';
 import { listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
 import type { OpenAlexClient } from './openalex.ts';
 import { writeJsonAtomic } from './fsutil.ts';
+import { HttpError } from './http.ts';
 import { normalizeOrcid } from './ids.ts';
-import { type Attachment, Relation, type TheBrainClient, type Thought, type ThoughtGraph, ThoughtKind } from './thebrain.ts';
+import {
+  type Attachment,
+  type Link,
+  LinkDirection,
+  LinkTypesUnavailable,
+  Relation,
+  type TheBrainClient,
+  type Thought,
+  type ThoughtGraph,
+  ThoughtKind,
+} from './thebrain.ts';
 import { localWorkUrls, publicWorkUrls } from './urls.ts';
 
 export const TYPES = ['Publication', 'Person', 'Organization', 'Venue'] as const;
@@ -33,6 +48,22 @@ export const VERSION_TAGS = { preprint: 'Preprint', published: 'Published', repr
 /** A Publication's Status tags, lowest first. Status only moves up on its own. */
 export const STATUS_TAGS = ['Unresolved', 'Resolved', 'Verified'] as const;
 export type StatusTag = (typeof STATUS_TAGS)[number];
+
+/** The link types pubkb gives its links (DATA-MODEL.md, "Links"). */
+export const LINK_TYPES = ['Cites', 'Authored', 'Affiliated', 'Published in', 'Same work'] as const;
+export type LinkTypeName = (typeof LINK_TYPES)[number];
+/**
+ * Where each type's arrow points, set when pubkb creates the type (the human may change it after).
+ * pubkb makes every parent link with the parent as thought A, so "to child" is A → B.
+ */
+export const LINK_ARROWS: Record<LinkTypeName, 'to child' | 'to parent' | 'none'> = {
+  Cites: 'to parent', // citing → cited
+  Authored: 'to child', // Person → Publication
+  Affiliated: 'to child', // Organization → Publication
+  'Published in': 'to parent', // Publication → Venue
+  'Same work': 'none',
+};
+const NO_LINK_TYPES = "this brain's plan has no link types, so links are left untyped";
 
 /** Person thoughts are made for at most this many authors of one work, in author order. */
 export const MAX_AUTHORS = 50;
@@ -48,6 +79,7 @@ export class BrainError extends Error {
 export interface InitResult {
   created: string[];
   existing: string[];
+  warnings?: string[];
 }
 
 export interface SyncResult {
@@ -101,6 +133,20 @@ export interface BrainWriterOptions {
   openalex?: OpenAlexClient;
 }
 
+export interface TypeLinksResult {
+  /** True when nothing was written: `typed` lists what would have been. */
+  check: boolean;
+  /** Publication thoughts looked at. */
+  publications: number;
+  typed: { linkId: string; type: LinkTypeName; parent: string; child: string }[];
+  /** Links that already have the type pubkb would give them. */
+  alreadyTyped: number;
+  /** Links the human gave another type: left as they are. */
+  typedOtherwise: { linkId: string; type: string; parent: string; child: string }[];
+  /** Ordinary links that fit no link type of the schema (the human's own): left untyped. */
+  unclassified: number;
+}
+
 interface LibraryEntry {
   key: string;
   thoughtId?: string;
@@ -124,6 +170,11 @@ export class BrainWriter {
   readonly #openalex?: OpenAlexClient;
   #types?: Record<TypeName, string>;
   #tags?: Map<string, string>;
+  /** Link type IDs by name; null when the brain's plan has no link types. */
+  #linkTypes?: Record<LinkTypeName, string> | null;
+  /** Every link type's name by ID, the human's included. */
+  #linkTypeNames = new Map<string, string>();
+  #warnedNoLinkTypes = false;
   #library?: Map<string, LibraryEntry>;
   /** Identifier URL → thought ID, for this writer's lifetime: one lookup per person per run. */
   readonly #entityCache = new Map<string, string>();
@@ -162,6 +213,8 @@ export class BrainWriter {
         result.created.push(`tag ${name}`);
       }
     }
+    await this.#loadLinkTypes(result);
+    if (this.#linkTypes === null) result.warnings = [NO_LINK_TYPES];
     // The types hang under the home thought, so the brain opens onto them (and through them, every
     // thought pubkb makes). Only here, and only a type with no link to home: if the human moves a type
     // elsewhere, sync never moves it back.
@@ -185,6 +238,8 @@ export class BrainWriter {
     const meta = await readMeta(this.#lib, key);
     const changes: string[] = [];
     const warnings: string[] = [];
+    await this.#loadLinkTypes();
+    this.#warnNoLinkTypes(warnings);
 
     if (await this.#backfill(meta)) {
       await writeMeta(this.#lib, meta);
@@ -232,6 +287,7 @@ export class BrainWriter {
 
     const graph = await this.#c.getGraph(this.#b, id);
     const near = neighbours(graph);
+    const typeOf = typesInGraph(graph, this.#types!.Publication);
     const tagIds = new Set((graph.tags ?? []).map((t) => t.id));
     const tagged = async (name: string) => {
       const tagId = await this.#tag(name);
@@ -320,10 +376,15 @@ export class BrainWriter {
     // The note's pubkb block.
     if (await this.#writeBlock(id, publicationBlock(meta))) changes.push('note');
 
-    // Venue, people and organizations, each linked as a parent of the publication.
-    const linkParent = async (parentId: string, what: string) => {
-      if (near.has(parentId) || parentId === id) return;
-      await this.#c.createLink(this.#b, { thoughtIdA: parentId, thoughtIdB: id!, relation: Relation.Child });
+    // Venue, people and organizations, each linked as a parent of the publication. A link that's
+    // already there gets its type if it has none.
+    const linkParent = async (parentId: string, type: LinkTypeName, what: string) => {
+      if (parentId === id) return;
+      if (near.has(parentId)) {
+        await this.#typeExisting(graph, id!, parentId, typeOf, type, what, changes);
+        return;
+      }
+      await this.#link(parentId, id!, type);
       near.add(parentId);
       changes.push(`link ${what}`);
     };
@@ -339,7 +400,7 @@ export class BrainWriter {
         changes,
         warnings,
       );
-      if (vid) await linkParent(vid, `Venue ${meta.venue.name ?? meta.venue.openalex}`);
+      if (vid) await linkParent(vid, 'Published in', `Venue ${meta.venue.name ?? meta.venue.openalex}`);
     }
 
     const authors = [...(meta.authors ?? [])].sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
@@ -358,7 +419,7 @@ export class BrainWriter {
         changes,
         warnings,
       );
-      if (pid) await linkParent(pid, `Person ${a.name}`);
+      if (pid) await linkParent(pid, 'Authored', `Person ${a.name}`);
     }
     for (const iid of institutionIds) {
       const inst = meta.institutions?.[iid];
@@ -376,7 +437,7 @@ export class BrainWriter {
         changes,
         warnings,
       );
-      if (oid) await linkParent(oid, `Organization ${inst?.name ?? iid}`);
+      if (oid) await linkParent(oid, 'Affiliated', `Organization ${inst?.name ?? iid}`);
     }
 
     // Cites: the cited work is the parent, the citing work its child. Both directions, so the
@@ -385,15 +446,18 @@ export class BrainWriter {
     for (const ref of meta.references ?? []) {
       if (self.has(ref)) continue;
       const rid = lib.get(ref)?.thoughtId ?? (await this.#findOne([`https://openalex.org/${ref}`])).id;
-      if (rid && rid !== id) await linkParent(rid, `Cites ${ref}`);
+      if (rid && rid !== id) await linkParent(rid, 'Cites', `Cites ${ref}`);
     }
     const citing = new Map<string, string>();
     for (const e of lib.values()) {
       if (e.thoughtId && e.thoughtId !== id && e.references.some((r) => self.has(r))) citing.set(e.thoughtId, e.key);
     }
     for (const [cid, ckey] of citing) {
-      if (near.has(cid)) continue;
-      await this.#c.createLink(this.#b, { thoughtIdA: id, thoughtIdB: cid, relation: Relation.Child });
+      if (near.has(cid)) {
+        await this.#typeExisting(graph, id, cid, typeOf, 'Cites', `cited by ${ckey}`, changes);
+        continue;
+      }
+      await this.#link(id, cid, 'Cites');
       near.add(cid);
       changes.push(`link cited by ${ckey}`);
     }
@@ -414,6 +478,8 @@ export class BrainWriter {
     await this.#loadTags();
     const changes: string[] = [];
     const warnings: string[] = [];
+    await this.#loadLinkTypes();
+    this.#warnNoLinkTypes(warnings);
     const pub = publicWorkUrls(spec.ids);
     const keys = [spec.ids.openalex, ...(spec.aliases ?? [])];
     const found = await this.#findOne([...keys.map((k) => `https://openalex.org/${k}`), pub.doi, pub.arxiv].filter((u): u is string => Boolean(u)));
@@ -435,6 +501,7 @@ export class BrainWriter {
 
     const graph = await this.#c.getGraph(this.#b, id);
     const near = neighbours(graph);
+    const typeOf = typesInGraph(graph, this.#types!.Publication);
     const tagIds = new Set((graph.tags ?? []).map((t) => t.id));
     if (!graph.type) {
       await this.#c.createLink(this.#b, { thoughtIdA: id, thoughtIdB: this.#types!.Publication, relation: Relation.Parent });
@@ -461,8 +528,12 @@ export class BrainWriter {
     const self = new Set(keys);
     const link = async (parent: string, child: string, what: string) => {
       const other = parent === id ? child : parent;
-      if (near.has(other) || other === id) return;
-      await this.#c.createLink(this.#b, { thoughtIdA: parent, thoughtIdB: child, relation: Relation.Child });
+      if (other === id) return;
+      if (near.has(other)) {
+        await this.#typeExisting(graph, id!, other, typeOf, 'Cites', what, changes);
+        return;
+      }
+      await this.#link(parent, child, 'Cites');
       near.add(other);
       changes.push(`link ${what}`);
     };
@@ -477,13 +548,17 @@ export class BrainWriter {
   }
 
   /**
-   * A `Same work` link: a jump between two Publication thoughts (links have no name or type yet).
-   * Two thoughts can have only one link, and posting a pair that has one would change it, so a
-   * pair already linked another way is left alone and reported.
+   * A `Same work` link: a jump between two Publication thoughts, of the link type Same work. An
+   * untyped jump already there gets the type. Two thoughts can have only one link, and posting a
+   * pair that has one would change it, so a pair already linked another way is left alone and reported.
    */
-  async linkSameWork(a: string, b: string): Promise<{ result: 'linked' | 'exists' | 'refused'; reason?: string }> {
+  async linkSameWork(a: string, b: string): Promise<{ result: 'linked' | 'exists' | 'refused'; reason?: string; warnings?: string[] }> {
     if (a === b) return { result: 'refused', reason: 'both references name the same thought' };
     const types = await this.typeIds();
+    await this.#loadLinkTypes();
+    const warnings: string[] = [];
+    this.#warnNoLinkTypes(warnings);
+    const extra = warnings.length ? { warnings } : {};
     const [ga, gb] = [await this.#c.getGraph(this.#b, a), await this.#c.getGraph(this.#b, b)];
     for (const g of [ga, gb]) {
       if (g.type?.id !== types.Publication) {
@@ -493,15 +568,18 @@ export class BrainWriter {
     const existing =
       (ga.links ?? []).find((l) => (l.thoughtIdA === a && l.thoughtIdB === b) || (l.thoughtIdA === b && l.thoughtIdB === a)) ??
       (await this.#c.getLink(this.#b, a, b));
-    if (existing?.relation === Relation.Jump) return { result: 'exists' };
+    if (existing?.relation === Relation.Jump) {
+      await this.#typeLink(existing, 'Same work');
+      return { result: 'exists', ...extra };
+    }
     if (existing) {
       return {
         result: 'refused',
         reason: 'the two thoughts are already linked as parent and child (Cites, say), and TheBrain allows one link between two thoughts. pubkb leaves that link as it is.',
       };
     }
-    await this.#c.createLink(this.#b, { thoughtIdA: a, thoughtIdB: b, relation: Relation.Jump });
-    return { result: 'linked' };
+    await this.#link(a, b, 'Same work', Relation.Jump);
+    return { result: 'linked', ...extra };
   }
 
   /**
@@ -550,6 +628,88 @@ export class BrainWriter {
     const block = entityBlock({ orcid, ...fields });
     if (await this.#writeBlock(id, block)) changes.push('note');
     return { ...base, result: changes.length ? 'verified' : 'exists', changes };
+  }
+
+  // ---- Link types on the links already there (pubkb links) ------------------------
+
+  /**
+   * Gives every untyped link that fits the schema its type, judged by the types of its two thoughts
+   * (linkTypeFor). Looks at every Publication thought: the Publication type's instances and the
+   * library's works, stubs included. Links with a type, and links that fit no type, stay as they are.
+   * With `check`, writes nothing and reports what it would type.
+   */
+  async typeLinks(o: { check?: boolean } = {}): Promise<TypeLinksResult> {
+    const types = await this.typeIds();
+    const linkTypes = await this.#loadLinkTypes(undefined, !o.check);
+    if (linkTypes === null) throw new BrainError("this brain's plan has no link types, so pubkb links has nothing to set");
+    const pubs = new Set(
+      ((await this.#c.getGraph(this.#b, types.Publication)).children ?? []).filter((t) => t.typeId === types.Publication).map((t) => t.id),
+    );
+    for (const e of (await this.#libraryIndex()).values()) if (e.thoughtId) pubs.add(e.thoughtId);
+    const result: TypeLinksResult = { check: Boolean(o.check), publications: 0, typed: [], alreadyTyped: 0, typedOtherwise: [], unclassified: 0 };
+    const seen = new Set<string>();
+    for (const pub of pubs) {
+      const graph = await this.#c.getGraph(this.#b, pub).catch((err) => {
+        if (err instanceof HttpError && err.status === 404) return undefined; // a meta file's thought that's gone: pubkb doctor reports it
+        throw err;
+      });
+      if (!graph) continue;
+      result.publications++;
+      const typeOf = typesInGraph(graph);
+      const names = new Map([graph.activeThought, ...(graph.parents ?? []), ...(graph.children ?? []), ...(graph.jumps ?? [])].map((t) => [t.id, t.name ?? t.id]));
+      for (const l of graph.links ?? []) {
+        if (seen.has(l.id) || (l.meaning ?? 1) !== 1) continue;
+        seen.add(l.id);
+        const want = linkTypeFor(l, typeOf, types);
+        const [parent, child] = l.relation === Relation.Parent ? [l.thoughtIdB, l.thoughtIdA] : [l.thoughtIdA, l.thoughtIdB];
+        const ends = { parent: names.get(parent) ?? parent, child: names.get(child) ?? child };
+        if (l.typeId) {
+          if (want && l.typeId === linkTypes[want]) result.alreadyTyped++;
+          else result.typedOtherwise.push({ linkId: l.id, type: this.#linkTypeNames.get(l.typeId) ?? l.typeId, ...ends });
+        } else if (!want) result.unclassified++;
+        else {
+          if (!o.check) await this.#typeLink(l, want);
+          result.typed.push({ linkId: l.id, type: want, ...ends });
+        }
+      }
+    }
+    return result;
+  }
+
+  /** Creates a link of the given type (untyped when the plan has no link types). Child: A is the parent. */
+  async #link(a: string, b: string, type: LinkTypeName, relation: number = Relation.Child): Promise<void> {
+    const typeId = this.#linkTypes?.[type];
+    await this.#c.createLink(this.#b, { thoughtIdA: a, thoughtIdB: b, relation, ...(typeId ? { typeId } : {}) });
+  }
+
+  /** Gives an untyped link a type. False when it already has one, or the plan has no link types. */
+  async #typeLink(link: Link, type: LinkTypeName): Promise<boolean> {
+    const typeId = this.#linkTypes?.[type];
+    if (!typeId || link.typeId) return false;
+    await this.#c.updateLink(this.#b, link.id, [{ op: 'replace', path: '/typeId', value: typeId }]);
+    link.typeId = typeId;
+    return true;
+  }
+
+  /** Types the existing link between `id` and `other` when it's untyped and fits `type`. */
+  async #typeExisting(
+    graph: ThoughtGraph,
+    id: string,
+    other: string,
+    typeOf: (id: string) => string | undefined,
+    type: LinkTypeName,
+    what: string,
+    changes: string[],
+  ): Promise<void> {
+    const link = (graph.links ?? []).find((l) => (l.thoughtIdA === id && l.thoughtIdB === other) || (l.thoughtIdA === other && l.thoughtIdB === id));
+    if (!link || linkTypeFor(link, typeOf, this.#types!) !== type) return;
+    if (await this.#typeLink(link, type)) changes.push(`typed link ${what}`);
+  }
+
+  #warnNoLinkTypes(warnings: string[]): void {
+    if (this.#linkTypes !== null || this.#warnedNoLinkTypes) return;
+    this.#warnedNoLinkTypes = true;
+    warnings.push(NO_LINK_TYPES);
   }
 
   // ---- Entities: Person, Organization, Venue ---------------------------------
@@ -690,7 +850,12 @@ export class BrainWriter {
     return path.join(this.#lib, 'data', BRAIN_RECORD);
   }
 
-  async #readRecord(): Promise<{ brainId?: string; types?: Partial<Record<TypeName, string>>; tags?: Record<string, string> }> {
+  async #readRecord(): Promise<{
+    brainId?: string;
+    types?: Partial<Record<TypeName, string>>;
+    tags?: Record<string, string>;
+    linkTypes?: Partial<Record<LinkTypeName, string>>;
+  }> {
     try {
       const r = JSON.parse(await readFile(this.#recordFile, 'utf8'));
       return r?.brainId === this.#b ? r : {};
@@ -711,6 +876,56 @@ export class BrainWriter {
     this.#tags = tags;
   }
 
+  /**
+   * The link types, by the IDs recorded in data/brain.json when the brain still has them, then by
+   * name; any it lacks are created (the API finds a type by name before it creates one, so two runs
+   * close together make one). A new type gets its arrow; one already there keeps the human's.
+   */
+  async #loadLinkTypes(report?: InitResult, create = true): Promise<Partial<Record<LinkTypeName, string>> | null> {
+    if (this.#linkTypes !== undefined && !report) return this.#linkTypes;
+    let listed: Link[];
+    try {
+      listed = await this.#c.getLinkTypes(this.#b);
+    } catch (err) {
+      if (!(err instanceof LinkTypesUnavailable)) throw err;
+      return (this.#linkTypes = null);
+    }
+    this.#linkTypeNames = new Map(listed.map((l) => [l.id, l.name ?? l.id]));
+    const recorded = (await this.#readRecord()).linkTypes ?? {};
+    const ids = {} as Record<LinkTypeName, string>;
+    let changed = false;
+    for (const name of LINK_TYPES) {
+      const rec = recorded[name];
+      const matches = listed.filter((l) => l.name?.trim().toLowerCase() === name.toLowerCase());
+      if (rec && listed.some((l) => l.id === rec)) ids[name] = rec;
+      else if (matches.length > 1) {
+        throw new BrainError(
+          `the brain has ${matches.length} link types named ${name} (${matches.map((m) => m.id).join(', ')}). ` +
+            'Delete the extra ones in TheBrain, then run pubkb init.',
+        );
+      } else if (matches[0]) ids[name] = matches[0].id;
+      else if (!create) continue;
+      else {
+        const made = await this.#c.findOrCreateLinkType(this.#b, name);
+        ids[name] = made.id;
+        this.#linkTypeNames.set(made.id, made.name);
+        if (made.created) {
+          const direction = { 'to child': LinkDirection.AToB, 'to parent': LinkDirection.BToA, none: undefined }[LINK_ARROWS[name]];
+          if (direction !== undefined) await this.#c.updateLinkType(this.#b, made.id, [{ op: 'replace', path: '/direction', value: direction }]);
+          report?.created.push(`link type ${name}`);
+          changed = true;
+          continue;
+        }
+      }
+      report?.existing.push(`link type ${name}`);
+      if (rec !== ids[name]) changed = true;
+    }
+    // Without create, a missing type leaves the set incomplete: it's returned, not kept.
+    if (!create && LINK_TYPES.some((n) => !ids[n])) return ids;
+    if (changed) await this.#record({ linkTypes: ids });
+    return (this.#linkTypes = ids);
+  }
+
   /** The tag's ID, creating the tag if the brain doesn't have it (the API returns an existing tag's ID). */
   async #tag(name: string): Promise<string> {
     const known = this.#tags!.get(name.toLowerCase());
@@ -722,12 +937,13 @@ export class BrainWriter {
   }
 
   /** Merges into data/brain.json. */
-  async #record(add: { types?: Record<string, string>; tags?: Record<string, string> }): Promise<void> {
+  async #record(add: { types?: Record<string, string>; tags?: Record<string, string>; linkTypes?: Record<string, string> }): Promise<void> {
     const r = await this.#readRecord();
     await writeJsonAtomic(this.#recordFile, {
       brainId: this.#b,
       types: { ...r.types, ...add.types },
       tags: { ...r.tags, ...add.tags },
+      ...(r.linkTypes || add.linkTypes ? { linkTypes: { ...r.linkTypes, ...add.linkTypes } } : {}),
     });
   }
 
@@ -754,6 +970,8 @@ export interface BrainReport {
   missingTypes: string[];
   /** Type names the brain has more than once, with their IDs and the one pubkb uses (if recorded). */
   duplicateTypes: { name: string; ids: string[]; used?: string }[];
+  /** Link type names the brain lacks; undefined when its plan has no link types. */
+  missingLinkTypes?: string[];
   works: number;
   /** Works with no thought ID in their meta file. */
   notSynced: string[];
@@ -769,6 +987,12 @@ export async function brainReport(client: TheBrainClient, brainId: string, libra
   } catch {}
   const used = recorded.brainId === brainId ? (recorded.types ?? {}) : {};
   const report: BrainReport = { missingTypes: [], duplicateTypes: [], works: 0, notSynced: [], gone: [] };
+  try {
+    const linkTypes = await client.getLinkTypes(brainId);
+    report.missingLinkTypes = LINK_TYPES.filter((n) => !linkTypes.some((l) => l.name?.trim().toLowerCase() === n.toLowerCase()));
+  } catch (err) {
+    if (!(err instanceof LinkTypesUnavailable)) throw err;
+  }
   for (const name of TYPES) {
     const ids = types.filter((t) => t.name?.trim().toLowerCase() === name.toLowerCase()).map((t) => t.id);
     if (!ids.length) report.missingTypes.push(name);
@@ -898,6 +1122,29 @@ function normUrl(url: string): string {
 function hasUrl(attachments: Attachment[] | undefined, url: string): boolean {
   const n = normUrl(url);
   return (attachments ?? []).some((a) => a.location && normUrl(a.location) === n);
+}
+
+/**
+ * The link type a link should have, from the types of its two thoughts, or undefined when it fits
+ * none (a tag or type link, or one of the human's own). Relation 1 makes B a child of A, 2 a parent.
+ */
+export function linkTypeFor(link: Link, typeOf: (thoughtId: string) => string | undefined, types: Record<TypeName, string>): LinkTypeName | undefined {
+  if ((link.meaning ?? 1) !== 1) return undefined;
+  const [ta, tb] = [typeOf(link.thoughtIdA), typeOf(link.thoughtIdB)];
+  if (link.relation === Relation.Jump) return ta === types.Publication && tb === types.Publication ? 'Same work' : undefined;
+  const [parent, child] = link.relation === Relation.Child ? [ta, tb] : link.relation === Relation.Parent ? [tb, ta] : [];
+  if (child !== types.Publication) return undefined;
+  return ({ [types.Person]: 'Authored', [types.Organization]: 'Affiliated', [types.Venue]: 'Published in', [types.Publication]: 'Cites' } as Record<string, LinkTypeName>)[
+    parent ?? ''
+  ];
+}
+
+/** The type of each thought in a graph, by ID. `activeType` stands in for an active thought whose type was just set. */
+function typesInGraph(g: ThoughtGraph, activeType?: string): (id: string) => string | undefined {
+  const m = new Map<string, string | undefined>();
+  for (const t of [...(g.parents ?? []), ...(g.children ?? []), ...(g.jumps ?? [])]) m.set(t.id, t.typeId ?? undefined);
+  m.set(g.activeThought.id, g.type?.id ?? g.activeThought.typeId ?? activeType);
+  return (id) => m.get(id);
 }
 
 /** IDs of thoughts linked to this one as parent, child or jump (not its tags or type). */

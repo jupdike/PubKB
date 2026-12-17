@@ -419,13 +419,19 @@ test('pubkb_link_same_work: a jump between two Publications, once; never over an
     const r = await h.call('pubkb_link_same_work', { a: 'W500', b: b.thoughtId });
     assert.equal(r.result, 'linked');
     assert.equal(h.brain.linkBetween(a.thoughtId, b.thoughtId)?.relation, 3);
+    assert.equal(h.brain.linkTypeOf(a.thoughtId, b.thoughtId), 'Same work');
     const again = await h.call('pubkb_link_same_work', { a: '10.7777/same.8', b: 'arXiv:2005.00005' });
     assert.deepEqual([again.result, again.usage.thebrain.writes], ['exists', 0]);
+    // A jump made before link types (untyped) gets its type.
+    delete h.brain.linkBetween(a.thoughtId, b.thoughtId)!.typeId;
+    const typed = await h.call('pubkb_link_same_work', { a: 'W500', b: 'W800' });
+    assert.deepEqual([typed.result, typed.usage.thebrain.writes, h.brain.linkTypeOf(a.thoughtId, b.thoughtId)], ['exists', 1, 'Same work']);
 
     // W200 cites W500: a parent-child link already, which pubkb won't turn into a jump.
     const cites = await h.call('pubkb_link_same_work', { a: 'W200', b: 'W500' });
     assert.equal(cites.result, 'refused');
     assert.equal(h.brain.linkBetween(await h.thoughtOf('W200'), a.thoughtId)?.relation, 1);
+    assert.equal(h.brain.linkTypeOf(await h.thoughtOf('W200'), a.thoughtId), 'Cites');
     assert.equal((await h.call('pubkb_link_same_work', { a: 'W100', b: 'W101' })).result, 'refused');
   } finally {
     await h.cleanup();

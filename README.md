@@ -108,10 +108,12 @@ PubKB is meant to work for anyone, starting from an empty folder.
    folders, but never the library folder itself.
 4. Choose a port in `pubkb.config.json`, or keep the default. It's permanent
    from this point on.
-5. Run `pubkb init` to create the thought types and tags in the brain. It
-   puts the four types (Publication, Person, Organization, Venue) under the
-   brain's home thought. (Link types come later: TheBrain's local API can't
-   create them yet.)
+5. Run `pubkb init` to create the thought types, tags and link types in the
+   brain. It puts the four types (Publication, Person, Organization, Venue)
+   under the brain's home thought. Link types (`Cites`, `Authored`, …) need a
+   TheBrain plan that has them; without one, links are made untyped. If the
+   brain has links from before link types, `pubkb links` gives them their
+   types (`--check` first to see how many).
 6. Start `pubkb serve` and leave it running (Ctrl-C stops it; `--quiet` turns
    off the request log), or on macOS run `pubkb service install` once so it
    starts at every login (see below). Open `http://localhost:<port>/` to see
@@ -165,9 +167,11 @@ Ingest never downloads a PDF. It needs `pdfinfo` (part of Poppler, like
 ## Writing the brain
 
 ```sh
-pubkb init                        # the thought types and tags (safe to repeat)
+pubkb init                        # the thought types, tags and link types (safe to repeat)
 pubkb sync                        # every work in the library
 pubkb sync W2741809807            # one work
+pubkb links --check               # count the links that have no link type yet
+pubkb links                       # give them their types
 ```
 
 Each work becomes a Publication thought with its tags (status, version, year),
@@ -175,12 +179,14 @@ its URLs (local PDF, abstract and text; DOI, arXiv, OpenAlex), the arXiv
 abstract as a file when `publicAbstracts` is `arxiv-cc0`, and a `pubkb` block at
 the top of its note. Its authors, their institutions and its venue become
 Person, Organization and Venue thoughts linked above it, and papers in the
-library that cite each other are linked too. A sync is safe to repeat: a work
+library that cite each other are linked too. Each link has its link type:
+`Authored`, `Affiliated`, `Published in` or `Cites`. A sync is safe to repeat: a work
 that hasn't changed costs reads and no writes.
 
 pubkb finds thoughts by the ID in the meta file or by an identifier URL
 attached to them, never by name. It never renames a thought, never changes a
-type you chose, never touches a link you made, and never edits the note below
+type you chose, never changes a link you made (beyond giving an untyped link
+that fits the schema its link type; one you typed keeps your type), and never edits the note below
 the separator. The only things it removes are its own Status and Version
 tags, to change them: `Preprint` (or `Reprint`) when the published PDF replaces a preprint's,
 and `Resolved` when a paper you'd only resolved gets its PDF. The details are in
