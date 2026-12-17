@@ -177,6 +177,16 @@ Each phase ends with something that works on its own.
       is skipped, nothing removed or reordered. `authorsFrom` in the meta file
       says they're the human's word. No institutions (the affiliation at the
       time isn't known). Works keyed by OpenAlex are refused.
+- [x] **Abstracts after ingest: arXiv again, or a checked clipping.** First
+      cases: W2254465216 and W2591995922 (EPTCS-style, no "Abstract" heading,
+      and arXiv timed out at ingest). `pubkb abstract` / `pubkb_set_abstract`
+      with no text fetches arXiv's (replacing a clipping), or runs the clipper
+      again; with text, takes a clipping by the human or an agent, written only
+      if the PDF's text has it word for word (letters and digits compared), so
+      an agent can't file a paraphrase as the paper's abstract. Recorded as
+      `clippedBy: "hand"`, never public, never over arXiv's, over an earlier
+      clipping only with `replace`. The clipper itself is unchanged: a heading-less
+      block is too easy to misjudge (DATA-MODEL.md, "Abstracts after ingest").
 
 ## Open decisions
 

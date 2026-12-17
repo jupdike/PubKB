@@ -171,6 +171,26 @@ export const TOOLS: ToolDef[] = [
     run: (t, a) => t.markReprint(a as { work: string; original: string }),
   },
   {
+    name: 'pubkb_set_abstract',
+    description:
+      "Set the abstract of a work in the library (one ingest left without one, or with a poor clipping). Without text: arXiv's abstract " +
+      'when the work has an arXiv ID (it replaces one clipped from the PDF), else the clipper runs again on the PDF. With text: an ' +
+      "abstract you clipped from the work's extracted text (pubkb_read_text), copied word for word: it is written only if it is in the " +
+      "PDF's text (case, spacing, punctuation and line-break hyphens aside), filed as source pdf, clippedBy hand, never public. Never " +
+      'replaces arXiv\'s abstract; replaces an earlier clipping only with replace. Result added, replaced or unchanged.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        work: WORK,
+        text: { type: 'string', description: 'The abstract, copied from the extracted text. Separate paragraphs with a blank line.' },
+        replace: { type: 'boolean', description: 'With text: replace an abstract already clipped from the PDF.' },
+      },
+      required: ['work'],
+    },
+    readOnly: false,
+    run: (t, a) => t.setAbstract(a as { work: string; text?: string; replace?: boolean }),
+  },
+  {
     name: 'pubkb_add_authors',
     description:
       "Add authors to a PKB- work (the human's word only; OpenAlex works get theirs from OpenAlex), after the ones it has, each by OpenAlex " +

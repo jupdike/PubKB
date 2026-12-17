@@ -15,6 +15,7 @@ import type { Config } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './core/ids.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
+import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
 import { ingest, type NewWork, titleOf } from './core/ingest.ts';
 import { byCitations, frontierCandidates, frontierPool, rankFrontier, stubOf } from './core/fanout.ts';
 import { fileAsReprint, type ReprintResult } from './core/reprint.ts';
@@ -412,6 +413,32 @@ export class PubkbTools {
             { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
             w.key,
             a.authors ?? [],
+          );
+        } catch (err) {
+          if (isUnreachable(err)) throw err;
+          throw new ToolError((err as Error).message);
+        }
+        return {
+          ...r,
+          ...(r.brain && 'thoughtId' in r.brain ? { thoughtId: r.brain.thoughtId } : {}),
+          ...(typeof writer === 'string' ? { brain: `not written: ${writer}. Run pubkb sync once it's fixed.` } : {}),
+        };
+      }),
+    );
+  }
+
+  async setAbstract(a: { work: string; text?: string; replace?: boolean }) {
+    return this.#serial(() =>
+      this.#metered(async () => {
+        const w = await this.#resolve(a.work);
+        if (!w.key) throw new ToolError(`${a.work} isn't in the library (a stub has no PDF), so it has no abstract to set.`);
+        const writer = this.#writerOrReason();
+        let r: SetAbstractResult;
+        try {
+          r = await setAbstract(
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            w.key,
+            { ...(a.text !== undefined ? { text: a.text } : {}), ...(a.replace ? { replace: true } : {}) },
           );
         } catch (err) {
           if (isUnreachable(err)) throw err;

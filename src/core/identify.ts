@@ -52,6 +52,15 @@ const ARXIV_ID = String.raw`(\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Z]{2})?\/\
 const ARXIV_STAMP = new RegExp(String.raw`arXiv:\s*${ARXIV_ID}\s*\[[^\]\n]{2,20}\]`, 'g');
 // A line that is nothing but the stamp, as pdftotext -layout prints the rotated margin text.
 const STAMP_LINE = new RegExp(String.raw`^\s*arXiv:\s*${ARXIV_ID}\s*\[[^\]\n]{2,20}\][\s\w]{0,20}$`);
+
+/** Text without the lines that are nothing but arXiv's margin stamp. */
+export function withoutStampLines(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !STAMP_LINE.test(line.replace(/\f/g, '')))
+    .join('\n');
+}
+
 // arXiv's margin stamp exactly as arXiv prints it: alone on its line, with the category and the date.
 // A reference to a paper ("arXiv:1706.03762 [cs.CL], 2017.") isn't dated this way.
 const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';

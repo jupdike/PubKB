@@ -20,7 +20,7 @@
 
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, link, open, readdir, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
+import { copyFile, link, open, readdir, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { ArxivClient, ArxivEntry } from './arxiv.ts';
 import type { PublicAbstractPolicy } from './config.ts';
@@ -306,6 +306,16 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     const clipped = clipAbstract(readingPages.slice(0, 2).join('\n')) ?? clipAbstract(layoutPages.slice(0, 2).join('\n'));
     if (clipped) abstract = { text: clipped, source: 'pdf' };
   }
+  // A PDF that replaces another keeps the abstract clipped by hand from it, when nothing better was found.
+  let clippedBy: 'hand' | undefined;
+  if (!abstract && previous?.abstract?.clippedBy === 'hand' && previous.abstract.file) {
+    const kept = (await readFile(paths.abstract(key), 'utf8').catch(() => '')).trim();
+    if (kept) {
+      abstract = { text: kept, source: 'pdf' };
+      clippedBy = 'hand';
+      warnings.push('No abstract found in this PDF; the one clipped by hand from the PDF it replaced is kept.');
+    }
+  }
 
   // 7. Meta.
   const workMeta = buildMeta({
@@ -324,7 +334,7 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     text: usable ? 'ok' : 'unavailable',
     textTool: ctx.textExtraction,
     poppler,
-    abstract: abstract && { source: abstract.source, public: abstract.source === 'arxiv' && ctx.publicAbstracts === 'arxiv-cc0' },
+    abstract: abstract && { source: abstract.source, public: abstract.source === 'arxiv' && ctx.publicAbstracts === 'arxiv-cc0', ...(clippedBy ? { clippedBy } : {}) },
     brain: previous?.brain,
   });
 
@@ -636,7 +646,7 @@ interface MetaInput {
   text: 'ok' | 'unavailable';
   textTool: string;
   poppler?: string;
-  abstract?: { source: 'arxiv' | 'pdf'; public: boolean };
+  abstract?: { source: 'arxiv' | 'pdf'; public: boolean; clippedBy?: 'hand' };
   brain?: WorkMeta['brain'];
 }
 

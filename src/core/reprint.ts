@@ -95,7 +95,10 @@ async function refile(ctx: IngestContext, workRef: string, originalRef: string):
     text: meta.text?.status === 'ok' ? 'ok' : 'unavailable',
     textTool: meta.text?.tool ?? ctx.textExtraction,
     poppler: meta.text?.poppler,
-    abstract: meta.abstract?.file && meta.abstract.source ? { source: meta.abstract.source as 'arxiv' | 'pdf', public: Boolean(meta.abstract.public) } : undefined,
+    abstract:
+      meta.abstract?.file && meta.abstract.source
+        ? { source: meta.abstract.source as 'arxiv' | 'pdf', public: Boolean(meta.abstract.public), ...(meta.abstract.clippedBy ? { clippedBy: meta.abstract.clippedBy } : {}) }
+        : undefined,
     brain: meta.brain,
   });
 

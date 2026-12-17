@@ -137,6 +137,9 @@ pubkb ingest ingest/review/x.pdf --new --year 2011 --hal hal-00637048 --version 
     --author A5011884066          # a work OpenAlex doesn't have: a new PKB- key
 pubkb authors hal-00637048 --author 0000-0002-1825-0097
                                   # add an author to a PKB- work already filed
+pubkb abstract W2591995922        # arXiv's abstract, after a timeout at ingest
+pubkb abstract W2254465216 --file clip.txt
+                                  # an abstract clipped by hand, checked against the PDF
 pubkb ingest --no-brain           # the library only; pubkb sync writes the brain later
 ```
 

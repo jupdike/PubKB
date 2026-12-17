@@ -38,7 +38,8 @@ export interface WorkMeta {
   references?: string[];
   pdf?: { file?: string; sha256?: string; source?: string; addedAt?: string; pages?: number };
   text?: { file?: string; status?: 'ok' | 'unavailable'; tool?: string; poppler?: string };
-  abstract?: { file?: string; source?: string; public?: boolean };
+  /** `clippedBy: 'hand'`: clipped by the human or an agent (`pubkb abstract` with text), not by pubkb. */
+  abstract?: { file?: string; source?: string; public?: boolean; clippedBy?: 'hand' };
   brain?: { thoughtId?: string };
   discrepancies?: string[];
 }

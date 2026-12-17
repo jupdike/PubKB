@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The `pubkb` command. Every subcommand shares src/core/.
 
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ArxivClient } from './core/arxiv.ts';
+import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { BrainWriter, type SyncResult } from './core/brain.ts';
 import { type Config, ConfigError, loadConfig } from './core/config.ts';
@@ -44,6 +45,13 @@ Commands:
                     The human's word: add authors to a PKB- work (its key or
                     HAL ID), after the ones it has, and link their Person
                     thoughts to it. Never removes or reorders an author.
+  abstract <work> [--text <t> | --file <path|->] [--replace] [--no-brain] [--json]
+                    Set a work's abstract. Alone: arXiv's, when the work has
+                    an arXiv ID (it replaces one clipped from the PDF), else
+                    clipped from the PDF again. With --text or --file (- for
+                    stdin): an abstract clipped by hand from the work's text,
+                    written only if the PDF's text has it word for word.
+                    --replace: replace an earlier clipping (never arXiv's).
   reprint <work> --of <ref> [--no-brain] [--json]
                     Re-file a work already in the library as a reprint of
                     another: its files move to the original's key, and its
@@ -84,6 +92,8 @@ async function main(argv: string[]): Promise<number> {
       return reprintCommand(args);
     case 'authors':
       return authorsCommand(args);
+    case 'abstract':
+      return abstractCommand(args);
     case 'init':
       return initCommand(args);
     case 'sync':
@@ -335,6 +345,85 @@ async function authorsCommand(args: string[]): Promise<number> {
     console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
   }
   return r.brain && 'error' in r.brain ? 1 : 0;
+}
+
+async function abstractCommand(args: string[]): Promise<number> {
+  let work: string | undefined;
+  let text: string | undefined;
+  let file: string | undefined;
+  let replace = false;
+  let asJson = false;
+  let toBrain = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') asJson = true;
+    else if (a === '--no-brain') toBrain = false;
+    else if (a === '--replace') replace = true;
+    else if (a === '--text' || a === '--file') {
+      const value = args[++i];
+      if (value === undefined) {
+        console.error(a === '--text' ? '--text needs the abstract.' : '--file needs a path, or - for stdin.');
+        return 2;
+      }
+      if (a === '--text') text = value;
+      else file = value;
+    } else if (a.startsWith('--')) {
+      console.error(`Unknown option: ${a}\n\n${USAGE}`);
+      return 2;
+    } else if (work === undefined) work = a;
+    else {
+      console.error('Name one work.');
+      return 2;
+    }
+  }
+  if (!work) {
+    console.error(`Name the work.\n\n${USAGE}`);
+    return 2;
+  }
+  if (text !== undefined && file !== undefined) {
+    console.error('Give the abstract once: --text or --file.');
+    return 2;
+  }
+  if (replace && text === undefined && file === undefined) {
+    console.error('--replace goes with --text or --file.');
+    return 2;
+  }
+  if (file !== undefined) text = file === '-' ? await readStdin() : await readFile(file, 'utf8');
+
+  const config = loadConfig();
+  const paths = libraryPaths(config.libraryDir);
+  const openalex = openAlexClient(config, paths.openalexCache);
+  const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const writer = toBrain ? brainWriter(config, openalex) : undefined;
+  if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
+  let r: SetAbstractResult;
+  try {
+    r = await setAbstract({ ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, work, {
+      ...(text !== undefined ? { text } : {}),
+      ...(replace ? { replace } : {}),
+    });
+  } catch (err) {
+    console.error((err as Error).message);
+    return 1;
+  }
+  if (asJson) console.log(JSON.stringify({ ...r, usage: { arxiv: arxiv.usage } }, null, 2));
+  else {
+    const from = `${r.source}${r.clippedBy ? ` (clipped by ${r.clippedBy})` : ''}`;
+    const lines = [
+      `${r.result.padEnd(8)} ${r.key}${r.title ? `  "${r.title}"` : ''}`,
+      `abstract: ${from}${r.previous ? `, replacing ${r.previous}` : ''}`,
+      ...r.warnings.map((w) => `warning: ${w}`),
+      ...(r.brain ? formatBrain(r.brain) : []),
+    ];
+    console.log(lines.map((l, i) => (i ? `         ${l}` : l)).join('\n'));
+  }
+  return r.brain && 'error' in r.brain ? 1 : 0;
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 /** A writer for the configured brain, or the reason there can't be one. */

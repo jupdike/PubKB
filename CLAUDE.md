@@ -43,6 +43,9 @@ All of these share `src/core/`.
 - `pubkb sync [key…]` — writes works from the library to the brain.
 - `pubkb links [--check]` — gives every untyped link between pubkb's thoughts
   its link type (DATA-MODEL.md, "Links").
+- `pubkb abstract <work> [--text <t> | --file <path>] [--replace]` — sets a
+  work's abstract after ingest: arXiv's, or a clipping by hand checked against
+  the PDF's text (DATA-MODEL.md, "Abstracts after ingest").
 - `pubkb reprint <work> --of <original>` — re-files a work as a reprint of
   another, under the original's key (DATA-MODEL.md, "Reprints").
 - `pubkb doctor` — checks that the library and the brain agree, and reports
@@ -115,6 +118,7 @@ All of these share `src/core/`.
 | "Add `<DOI \| arXiv ID \| title>`" (no PDF) | `pubkb_add`: resolve it, create a Resolved stub, and report where open-access copies are |
 | "Expand the references of X" | `pubkb_expand_references`: a preview first; `write: true` (with `only`) once the human picks |
 | "What should I read next?" | `pubkb_frontier` (read-only; it needs no stubs) |
+| "X has no abstract" / "arXiv timed out for X" | `pubkb_set_abstract` with no text (arXiv's, if X has an arXiv ID). If that can't, read the text and pass the abstract word for word as `text`; never paraphrase or fill gaps |
 | "Read X's abstract / paper" | `pubkb_read_abstract` / `pubkb_read_text` (or open the PDF path directly) |
 
 ## Commits

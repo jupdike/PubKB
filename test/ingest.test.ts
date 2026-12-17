@@ -9,7 +9,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { ArxivClient } from '../src/core/arxiv.ts';
 import { buildMeta, type IngestContext, type IngestOptions, type IngestResult, ingest } from '../src/core/ingest.ts';
+import { setAbstract } from '../src/core/abstract.ts';
 import { addAuthors } from '../src/core/authors.ts';
+import type { FetchFn } from '../src/core/http.ts';
 import { fileAsReprint } from '../src/core/reprint.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
 import { AliasIndex, readMeta } from '../src/core/meta.ts';
@@ -907,6 +909,101 @@ test('addAuthors: the human adds authors to a PKB- work, after the ones it has; 
     await assert.rejects(addAuthors(h.ctx, work.key, ['Grace Hopper']), /A name doesn't identify a person/);
     await assert.rejects(addAuthors(h.ctx, work.key, []), /Name at least one author/);
     assert.deepEqual((await readMeta(h.lib, work.key)).authors!.map((a) => a.openalex), ['A1', 'A2']);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('setAbstract: a clipping by hand is written only if the PDF has it word for word; a replacement PDF keeps it', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY]));
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+    // An EPTCS-style first page: the abstract is a block of its own, with no "Abstract" heading.
+    const eptcs = makePdf({
+      pages: [['Edges We Never Drew', 'Ada Lovelace and Alan Turing', 'We draw no edges and count them care-', 'fully, then we count them again.', '1 Introduction', ...body(4)]],
+    });
+    await h.drop('eptcs.pdf', eptcs);
+    const first = one(await h.run(), 'added');
+    assert.equal(first.key, 'W200');
+    assert.equal(first.abstract, undefined);
+    const id = (await readMeta(h.lib, 'W200')).brain!.thoughtId!;
+
+    // No heading, no arXiv ID: nothing to fetch or clip. A text the PDF doesn't have: refused.
+    await assert.rejects(setAbstract(h.ctx, 'W200'), /No abstract heading in W200's first pages/);
+    await assert.rejects(
+      setAbstract(h.ctx, 'W200', { text: 'We draw every edge there is and count them carefully, twice over.' }),
+      /isn't in W200's text word for word/,
+    );
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: 'Too short to be one.' }), /at least 50/);
+    assert.equal((await readMeta(h.lib, 'W200')).abstract, undefined);
+
+    // Copied from the text, by DOI: line breaks and the hyphen at "care-fully" don't matter.
+    const text = 'We draw no edges and count them\n  carefully, then we count them again.';
+    const r = await setAbstract(h.ctx, '10.5555/jsr.2021.42', { text });
+    assert.equal(r.result, 'added');
+    assert.equal(r.source, 'pdf');
+    assert.equal(r.clippedBy, 'hand');
+    assert.equal(await readFile(h.paths.abstract('W200'), 'utf8'), 'We draw no edges and count them carefully, then we count them again.\n');
+    assert.deepEqual((await readMeta(h.lib, 'W200')).abstract, { file: 'abstract/W200.md', source: 'pdf', public: false, clippedBy: 'hand' });
+    assert.ok(brain.attachments.some((a) => a.sourceId === id && a.name === 'Abstract (local)'));
+    assert.ok(!brain.attachments.some((a) => a.location === 'abstract.md'), 'a clipping is never attached to the brain');
+
+    // The same text again: unchanged. Another one: only with replace.
+    assert.equal((await setAbstract(h.ctx, 'W200', { text })).result, 'unchanged');
+    const other = 'Body line 1: graphs are everywhere except in this test.';
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: other }), /Pass replace/);
+    const swapped = await setAbstract(h.ctx, 'W200', { text: other, replace: true });
+    assert.equal(swapped.result, 'replaced');
+    assert.equal(swapped.previous, 'pdf');
+    await setAbstract(h.ctx, 'W200', { text, replace: true });
+
+    // The published PDF, with no heading either: it replaces the PDF and keeps the clipping.
+    const published = makePdf({
+      pages: [['Journal of Synthetic Results 12 (2021) 1-20', 'doi:10.5555/jsr.2021.42', 'Edges We Never Drew', 'Ada Lovelace and Alan Turing', '1 Introduction', ...body(5)]],
+    });
+    await h.drop('published.pdf', published);
+    const replaced = one(await h.run(), 'replaced');
+    assert.equal(replaced.abstract, 'pdf');
+    assert.ok(replaced.warnings.some((w) => /clipped by hand from the PDF it replaced is kept/.test(w)));
+    assert.equal((await readMeta(h.lib, 'W200')).abstract?.clippedBy, 'hand');
+    assert.equal(await readFile(h.paths.abstract('W200'), 'utf8'), 'We draw no edges and count them carefully, then we count them again.\n');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("setAbstract: arXiv's abstract after a failed lookup replaces the clipping, and a clipping never replaces it", { skip }, async () => {
+  const h = await harness();
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+    const working = h.ctx.arxiv;
+    const timeout = (async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }) as FetchFn;
+    h.ctx.arxiv = new ArxivClient({ cacheDir: h.paths.arxivCache, fetch: timeout, sleep: async () => {} });
+    await h.drop('preprint.pdf', arxivPdf('2101.00001', TITLE));
+    const first = one(await h.run(), 'added');
+    assert.equal(first.abstract, 'pdf');
+    assert.ok(first.warnings.some((w) => /arXiv lookup failed/.test(w)));
+    assert.ok(!brain.attachments.some((a) => a.location === 'abstract.md'));
+
+    h.ctx.arxiv = working;
+    const r = await setAbstract(h.ctx, 'arXiv:2101.00001');
+    assert.equal(r.result, 'replaced');
+    assert.equal(r.source, 'arxiv');
+    assert.equal(r.previous, 'pdf');
+    assert.equal(await readFile(h.paths.abstract('W100'), 'utf8'), 'We study imaginary graphs & their absent edges.\n');
+    assert.deepEqual((await readMeta(h.lib, 'W100')).abstract, { file: 'abstract/W100.md', source: 'arxiv', public: true });
+    assert.equal(brain.attachments.filter((a) => a.location === 'abstract.md').length, 1, 'the arXiv abstract is attached, once');
+
+    assert.equal((await setAbstract(h.ctx, 'W100')).result, 'unchanged');
+    await assert.rejects(
+      setAbstract(h.ctx, 'W100', { text: 'We study imaginary graphs that exist only in test suites.', replace: true }),
+      /arXiv's abstract, which a clipping never replaces/,
+    );
+    await assert.rejects(setAbstract(h.ctx, 'W999'), /The library has no work W999/);
   } finally {
     await h.cleanup();
   }

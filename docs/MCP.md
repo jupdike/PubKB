@@ -88,6 +88,7 @@ quick calls can't both make a thought.
 | `pubkb_link_same_work` | `a`, `b`, `replaceCites?` (default `false`; only on the human's word) | `Same work` jump link (of the link type `Same work`) between two Publication thoughts. `linked`, `exists` (an untyped jump already there gets the type), `replaced` or `refused`: TheBrain allows one link between two thoughts, so a pair already linked as parent and child (Cites) keeps that link, unless `replaceCites` is true: then the Cites link (or a jump still typed Cites) becomes the Same work jump, changed in place, never deleted. A link the human gave another type is always refused. See DATA-MODEL.md, "Links" |
 | `pubkb_mark_reprint` | `work`, `original` (W-id, DOI or arXiv ID) | Only on the human's word. Re-files a work already in the library as a reprint of `original`: its files move to the original's key, the old key becomes an alias (old local URLs redirect), and the thought gets the `Reprint` tag and the original's year. `refiled` or `unchanged`; refuses, changing nothing, when the library already has a PDF of the original. See DATA-MODEL.md, "Re-filing a reprint" |
 | `pubkb_add_authors` | `work` (a `PKB-` work), `authors` (OpenAlex author IDs or ORCIDs, in order) | Only on the human's word. Adds authors to a `PKB-` work, after the ones it has: each is looked up in OpenAlex (free), recorded in the meta file and linked from its Person thought (`Authored`). A person the work already lists is skipped; `added`, or `unchanged` when all are. Nothing is removed or reordered. Refuses a work keyed by OpenAlex (its authors come from OpenAlex), a name, or an ID OpenAlex doesn't know. See DATA-MODEL.md, "New works" |
+| `pubkb_set_abstract` | `work`, `text?`, `replace?` | Sets the abstract of a work in the library. Without `text`: arXiv's, when the work has an arXiv ID (it replaces one clipped from the PDF); otherwise the clipper runs again. With `text`: an abstract the agent clipped from `pubkb_read_text`, written only if the PDF's text has it word for word (case, spacing, punctuation and line-break hyphens aside), filed as `source: "pdf"`, `clippedBy: "hand"`, never public. Never replaces arXiv's abstract; replaces an earlier clipping only with `replace`. `added`, `replaced` or `unchanged`. See DATA-MODEL.md, "Abstracts after ingest" |
 | `pubkb_verify_person` | `person` (thought ID or OpenAlex author ID, never a name), `orcid` | Records the ORCID as a URL attachment and in the note block, and tags the Person Verified. `refused`, changing nothing, when the thought already has a different ORCID, another thought has this one, or OpenAlex lists a different ORCID for the person's author ID (a free lookup) |
 
 ## Snippet for other repos' CLAUDE.md
@@ -103,6 +104,9 @@ entries in Markdown files here.
 - To read a paper: `pubkb_read_abstract`, then `pubkb_read_text`. When the math
   needs to be read accurately, open the returned `pdfPath` directly.
 - To add a paper the human has downloaded: `pubkb_ingest` with its path.
+- A work ingest left without an abstract: `pubkb_set_abstract` with no text
+  (arXiv's, if it has an arXiv ID), else with the abstract copied word for
+  word from `pubkb_read_text`.
 - To suggest reading: `pubkb_frontier` with `near` set to the relevant work.
 - `pubkb_expand_references` and `pubkb_expand_cited_by` only preview unless
   given `write: true`. Don't write without the human's say-so.

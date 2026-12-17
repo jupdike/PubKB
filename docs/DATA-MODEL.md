@@ -166,7 +166,9 @@ Fields worth explaining:
   (the text is letters that don't form words). There's no OCR.
 - `abstract.source`: `arxiv` when the work has an arXiv ID, otherwise `pdf`
   (clipped from the text). `public` is true only for `arxiv` under
-  `publicAbstracts: "arxiv-cc0"`.
+  `publicAbstracts: "arxiv-cc0"`. `clippedBy: "hand"` marks a `pdf` abstract
+  clipped by the human or an agent rather than by pubkb (see "Abstracts after
+  ingest").
 - `venue`: the primary location's source, or a published location's, or the
   source of the location that carries the work's own DOI (OpenAlex doesn't
   always mark that one published). Never a repository such as arXiv.
@@ -341,6 +343,33 @@ had stays (pubkb removes only Status and Version tags), and so does a link to
 the reprint's venue: the human takes those off if they want. Local URLs already
 attached under the old key keep working through the redirect, so sync doesn't
 attach them again under the new key.
+
+## Abstracts after ingest
+
+Ingest can leave a work without an abstract, or with a clipping where arXiv's
+should be: arXiv's API can time out (ingest then clips from the PDF, with a
+warning), and the clipper needs an "Abstract" heading, which some papers
+(EPTCS's, among others) don't have. `pubkb abstract <work>` and
+`pubkb_set_abstract` fill the gap:
+
+- With no text: arXiv's abstract when the work has an arXiv ID. It replaces an
+  abstract clipped from the PDF, and is attached to the thought as
+  `abstract.md` under `publicAbstracts: "arxiv-cc0"`. Without an arXiv ID the
+  clipper runs again on the PDF. A work that already has an abstract is
+  `unchanged`.
+- With text (`--text`, `--file`, or the tool's `text`): an abstract clipped by
+  hand from the work's extracted text. It is written only if it is in the
+  PDF's text word for word, comparing letters and digits alone (Unicode
+  compatibility-normalized, lower case), so spacing, punctuation, line breaks
+  and the hyphens that split words across lines don't matter. The stored text
+  is tried first, then pages 1–3 in reading order; lines that are nothing but
+  arXiv's margin stamp are dropped. It is filed with `source: "pdf"` and
+  `clippedBy: "hand"`, and is never public. It never replaces arXiv's abstract,
+  and replaces an earlier clipping only with `--replace` (`replace: true`).
+
+The abstract file is written first, then the meta file (the commit point),
+then the brain. When a published PDF replaces a work's PDF and ingest finds no
+abstract in it, a clipping by hand is kept, with a warning.
 
 ## Local URL routes (`pubkb serve`)
 
