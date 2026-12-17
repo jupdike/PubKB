@@ -487,19 +487,27 @@ test('pubkb_expand_references: a preview by default; with write, only the stubs 
     // limit caps the new stubs.
     const capped = await h.call('pubkb_expand_references', { work: 'W200', limit: 1 });
     assert.deepEqual(outcomes(capped), ['W500 would-create', 'W100 in-library', 'W600 over-limit']);
-    assert.match(capped.note, /1 more could be stubbed/);
+    assert.match(capped.note, /1 more past the limit/);
     assert.match((await h.call('pubkb_expand_references', { work: 'W200', only: ['W123'] })).error, /doesn't cite W123/);
     assert.deepEqual(brainState(h), before);
 
-    // write, with only: exactly that stub, as a parent of W200.
+    // write, with limit: the same call twice makes the same stubs once. Stubs already there count
+    // toward the limit, so a second run doesn't reach further down the list.
     const w200 = await h.thoughtOf('W200');
+    const first = await h.call('pubkb_expand_references', { work: 'W200', limit: 1, write: true });
+    assert.deepEqual(outcomes(first), ['W500 created exists', 'W100 in-library exists', 'W600 over-limit']);
+    const second = await h.call('pubkb_expand_references', { work: 'W200', limit: 1, write: true });
+    assert.deepEqual([outcomes(second), second.usage.thebrain.writes], [['W500 exists exists', 'W100 in-library exists', 'W600 over-limit'], 0]);
+    assert.equal(h.brain.byName('Absent Friends in Sparse Graphs').length, 0);
+
+    // write, with only: exactly that stub, as a parent of W200.
     const made = await h.call('pubkb_expand_references', { work: 'W200', only: ['https://openalex.org/W600'], write: true });
     assert.deepEqual(outcomes(made), ['W600 created exists'], 'addStub already linked it to W200, which cites it');
     const w600 = made.works[0].thoughtId;
     assert.deepEqual(h.brain.tagsOf(w600), ['2019', 'Resolved']);
     assert.ok(h.brain.parentsOf(w200).some((t) => t.id === w600));
     assert.equal(h.brain.linkTypeOf(w600, w200), 'Cites');
-    assert.equal(h.brain.byName('Rare Edges in Imaginary Graphs').length, 0, 'W500 was not asked for');
+    assert.equal(h.brain.byName('Absent Friends in Sparse Graphs').length, 1);
 
     // Again: nothing changes.
     const again = await h.call('pubkb_expand_references', { work: 'W200', only: ['W600'], write: true });

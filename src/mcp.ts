@@ -164,7 +164,8 @@ export const TOOLS: ToolDef[] = [
     description:
       'The works this one cites, as Resolved stubs linked as its parents (Cites). A PREVIEW unless write is true: it lists each reference ' +
       '(in-library, exists, would-create, over-limit, missing) and writes nothing. Every stub is a paper the human may have to go and find, ' +
-      `so preview first and pass only: [W-ids] to make just the ones wanted. limit caps new stubs (default ${EXPAND_DEFAULT}). Records: the OpenAlex cache, or $0.0001 per 100.`,
+      `so preview first and pass only: [W-ids] to make just the ones wanted. limit (default ${EXPAND_DEFAULT}) is how many works outside the library it covers, ` +
+      `most cited first, existing stubs included, so repeating a call makes nothing new. Records: the OpenAlex cache, or $0.0001 per 100.`,
     inputSchema: {
       type: 'object',
       properties: { work: WORK, limit: { type: 'integer', minimum: 1, maximum: EXPAND_MAX }, only: ONLY, write: WRITE },

@@ -591,7 +591,9 @@ export class PubkbTools {
 
     const rows: ExpandRow[] = [];
     const warnings = new Set<string>();
-    let fresh = 0;
+    // limit counts every work outside the library, stubs already in the brain included, so the same
+    // call twice covers the same works: the second run makes nothing (CLAUDE.md, rule 5).
+    let taken = 0;
     for (const [i, id] of ids.entries()) {
       const item = items[i]!;
       const work = works.get(id);
@@ -601,17 +603,19 @@ export class PubkbTools {
         Object.assign(row, { outcome: 'in-library', key: item.key, status: item.status });
         thoughtId = item.thoughtId;
         if (!thoughtId && write) row.reason = `no thought yet: run pubkb sync ${item.key}`;
-      } else if (item.thoughtId) {
-        Object.assign(row, { outcome: 'exists', status: item.status });
-        thoughtId = item.thoughtId;
       } else if (item.warning) {
         Object.assign(row, { outcome: 'ambiguous', reason: `${item.warning}. Merge them in TheBrain.` });
-      } else if (!work) {
+      } else if (!item.thoughtId && !work) {
         row.reason = 'OpenAlex has no record of this W-id (merged or withdrawn).';
-      } else if (fresh >= o.limit) {
+      } else if (taken >= o.limit) {
         row.outcome = 'over-limit';
-      } else {
-        fresh++;
+        if (item.thoughtId) Object.assign(row, { status: item.status });
+      } else if (item.thoughtId) {
+        taken++;
+        Object.assign(row, { outcome: 'exists', status: item.status });
+        thoughtId = item.thoughtId;
+      } else if (work) {
+        taken++;
         const { spec, openAccess } = stubOf(work);
         row.openAccess = openAccess;
         // No published-version search per stub ($0.001 each): a preprint record keeps its own W-id.
@@ -645,7 +649,7 @@ export class PubkbTools {
           : 'Preview: nothing was written, and no new stub would be made.',
       );
     }
-    if (tally['over-limit']) notes.push(`${tally['over-limit']} more could be stubbed: raise limit (at most ${EXPAND_MAX}), or name them in only.`);
+    if (tally['over-limit']) notes.push(`${tally['over-limit']} more past the limit, which counts stubs already in the brain: raise limit (at most ${EXPAND_MAX}), or name them in only.`);
     if (rows.some((r) => r.preprint)) notes.push("A preprint record is stubbed under its own W-id (no published-version search). Its PDF, when ingested, still finds the stub by its arXiv and OpenAlex URLs.");
     return {
       ...head(w),
