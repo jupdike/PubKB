@@ -119,5 +119,25 @@ Each phase ends with something that works on its own.
 
 ## Open decisions
 
-
-None right now.
+- [ ] **Translations.** First case: W1953389930, a Russian translation (on
+      arXiv, by the translator) of chapter 7 of Fernández, *Models of
+      Computation* (Springer, 2009). Unlike a reprint, a translation has its
+      own author, language and record, so it keeps its own thought and key.
+      Proposed:
+      - A link type `Translation of`: original (parent) → translation (child),
+        arrow translation → original, like `Cites`. Made only on the human's
+        word (OpenAlex doesn't link translations): `pubkb translation <work>
+        --of <original>` and an MCP tool, as for reprints. The original is
+        found or stubbed (`pubkb_add`) by its DOI or W-id, never guessed.
+      - The meta file records `translationOf` (W-id, DOI) and the language
+        (OpenAlex's `language`); the note's pubkb block shows both.
+      - Two thoughts have one link, so `Translation of` replaces an untyped
+        `Cites` between the pair, but never a link the human typed.
+      - **Catch:** `linkTypeFor` judges a link by its thoughts' types alone,
+        and Publication → Publication means `Cites`. `pubkb links` must check
+        the library's `translationOf` before calling such a link `Cites`, or a
+        translation link left untyped (a plan without link types) would be
+        mistyped later.
+      - Open: does a translation of one chapter link to the book, or to a
+        Publication for the chapter? OpenAlex has chapter records for some
+        Springer books.
