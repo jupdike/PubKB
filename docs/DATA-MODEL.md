@@ -172,9 +172,10 @@ Fields worth explaining:
   (clipped from the text). `public` is true only for `arxiv` under
   `publicAbstracts: "arxiv-cc0"`. `clippedBy: "hand"` marks a `pdf` abstract
   clipped by the human or an agent rather than by pubkb, and found in the text
-  word for word. `transcribed` marks one that isn't in a garbled text layer:
-  `"pages"` when an agent transcribed it from the PDF's page images,
-  `"human"` when the human gave it (see "Abstracts after ingest").
+  word for word. `transcribed` marks one that isn't in the text because the
+  text layer is garbled or missing: `"pages"` when an agent transcribed it
+  from the PDF's page images, `"human"` when the human gave it (see
+  "Abstracts after ingest").
 - `venue`: the primary location's source, or a published location's, or the
   source of the location that carries the work's own DOI (OpenAlex doesn't
   always mark that one published). Never a repository such as arXiv.
@@ -373,13 +374,17 @@ warning), and the clipper needs an "Abstract" heading, which some papers
   `clippedBy: "hand"`, and is never public. It never replaces arXiv's abstract,
   and replaces an earlier clipping only with `--replace` (`replace: true`).
 - With text and `--transcribed pages|human` (`transcribed`), only for a work
-  whose text layer the human marked garbled (next section): an abstract
-  transcribed from the page images by an agent reading `pdfPath` (`pages`),
-  or given by the human (`human`). It can't be in the text word for word, so
-  it's filed with `source: "pdf"` and `transcribed` (never `clippedBy`), and
-  is never public; arXiv's abstract and `replace` work as for a clipping.
-  Without `transcribed` the word-for-word check runs as usual, and its
-  refusal mentions `transcribed` when the layer is marked.
+  whose text layer the human marked garbled (next section), or whose PDF has
+  no text layer at all (`text.status: "unavailable"`, pdftotext's own
+  finding, so no mark is needed): an abstract transcribed from the page
+  images by an agent reading `pdfPath` (`pages`), or given by the human
+  (`human`). It can't be in the text word for word, so it's filed with
+  `source: "pdf"` and `transcribed` (never `clippedBy`), and is never public;
+  arXiv's abstract and `replace` work as for a clipping. Without
+  `transcribed` the word-for-word check runs as usual, and its refusal
+  mentions `transcribed` when the layer is marked; with no text layer, text
+  without `transcribed` is refused, pointing to it. A work whose text layer
+  is there and unmarked is refused `transcribed`.
 
 A transcribed abstract still gets a weak check: at least 75% of its distinct
 words of four letters or more must be words of pages 1–3 (the stored text's
@@ -393,6 +398,12 @@ word-for-word rule is what stops paraphrases for clippings; for a
 transcription that rests on the agent and the human, which is why only the
 human can mark a text layer garbled. OCR so poor that a quarter of the words
 are wrong fails the check too: that calls for new OCR, not a looser check.
+
+A PDF with no text layer leaves nothing to check a transcription against, so
+none is made: the result has no `wordsFound`, says `unchecked: true`, and
+warns that the abstract rests on the transcription alone. pubkb doesn't
+pretend to verify it. (First case: W134510267, van Emde Boas, *Machine Models
+and Simulations*, filed with a scan of the 1988 ITLI draft.)
 
 The abstract file is written first, then the meta file (the commit point),
 then the brain. When a published PDF replaces a work's PDF and ingest finds no
@@ -419,12 +430,14 @@ While a text layer is marked:
 - `pubkb abstract` with no text won't clip from it (arXiv's abstract is still
   fetched for a work with an arXiv ID).
 - `pubkb abstract --transcribed` takes an abstract that isn't in the text
-  (see "Abstracts after ingest").
+  (see "Abstracts after ingest"). So does a PDF with no text layer, without
+  a mark.
 
 The mark belongs to the PDF on disk. A PDF that replaces it starts unmarked,
 with a warning to mark it too if it's garbled as well; re-filing a work as a
 reprint keeps it (the PDF is the same). A text layer pdftotext found unusable
-(`status: "unavailable"`) can't be marked: there's no text to distrust.
+(`status: "unavailable"`) can't be marked: there's no text to distrust, and
+`--transcribed` already works for it.
 
 ## Local URL routes (`pubkb serve`)
 

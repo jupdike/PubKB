@@ -209,7 +209,9 @@ export class PubkbTools {
       }
       throw new ToolError(
         w.meta
-          ? `${w.key} has no abstract: none could be clipped from its PDF, and it has no arXiv ID. Read the text with pubkb_read_text.`
+          ? w.meta.text?.status === 'unavailable'
+            ? `${w.key} has no abstract: its PDF has no text layer to clip one from, and it has no arXiv ID. Read its pages from pdfPath (pubkb_read_text gives it).`
+            : `${w.key} has no abstract: none could be clipped from its PDF, and it has no arXiv ID. Read the text with pubkb_read_text.`
           : `The library has no PDF of ${a.work}, and it has no arXiv ID, so pubkb has no abstract for it.`,
       );
     });
@@ -221,7 +223,15 @@ export class PubkbTools {
       if (!w.meta) throw new ToolError(`The library has no PDF of ${a.work} (it's a ${w.status ?? 'stub'} thought), so there's no text. pubkb_add lists open-access copies.`);
       const pdfPath = await this.#pdfPath(w.meta);
       if (w.meta.text?.status !== 'ok' || !w.meta.text.file) {
-        return { ...head(w), status: 'unavailable', text: null, pdfPath, note: 'The PDF has no usable text layer (scanned, or fonts pdftotext cannot decode). Read its pages from pdfPath.' };
+        return {
+          ...head(w),
+          status: 'unavailable',
+          text: null,
+          pdfPath,
+          note:
+            'The PDF has no usable text layer (scanned, or fonts pdftotext cannot decode). Read its pages from pdfPath. To file the ' +
+            'abstract printed there, transcribe it exactly as printed and pass it to pubkb_set_abstract with transcribed: pages.',
+        };
       }
       const text = await readFile(path.join(this.#ctx.config.libraryDir, 'data', w.meta.text.file), 'utf8');
       const offset = a.offset ?? 0;

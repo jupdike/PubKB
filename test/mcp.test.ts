@@ -330,7 +330,8 @@ test('pubkb_get, pubkb_read_abstract and pubkb_read_text on a library work', asy
 
     const none = await h.call('pubkb_read_text', { work: 'W200' });
     assert.deepEqual([none.status, none.text, none.pdfPath], ['unavailable', null, h.paths.pdf('W200')]);
-    assert.match((await h.call('pubkb_read_abstract', { work: 'W200' })).error, /W200 has no abstract/);
+    assert.match(none.note, /Read its pages from pdfPath\..*pubkb_set_abstract with transcribed: pages/);
+    assert.match((await h.call('pubkb_read_abstract', { work: 'W200' })).error, /W200 has no abstract: its PDF has no text layer/);
   } finally {
     await h.cleanup();
   }

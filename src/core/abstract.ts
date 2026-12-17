@@ -7,10 +7,12 @@
 // - With text: an abstract clipped by hand (the human, or an agent reading the extracted text). It's
 //   written only when it is in the PDF's text word for word (CLAUDE.md, rule 6: nothing made up), and it
 //   is never public. It never replaces arXiv's abstract, and replaces an earlier clipping only when asked.
-// - With text and `transcribed`, for a work whose text layer the human marked garbled (src/core/garbled.ts):
-//   an abstract an agent transcribed from the page images, or the human gave. The text can't have it word
-//   for word, so it's filed as transcribed, not clipped, after a weak check: most of its words must be on
-//   the first pages (TRANSCRIBED_SHARE), which catches another paper's abstract but not a paraphrase.
+// - With text and `transcribed`, for a work whose text layer the human marked garbled (src/core/garbled.ts)
+//   or whose PDF has none (pdftotext's finding, text.status "unavailable"): an abstract an agent transcribed
+//   from the page images, or the human gave. The text can't have it word for word, so it's filed as
+//   transcribed, not clipped. A garbled layer gets a weak check: most of its words must be on the first
+//   pages (TRANSCRIBED_SHARE), which catches another paper's abstract but not a paraphrase. With no text
+//   layer there is nothing to check it against: it's filed unchecked, and the result says so.
 //
 // Order of writes: data/abstract/<key>.md, then the meta file (the commit point), then the brain.
 
@@ -48,6 +50,8 @@ export type SetAbstractResult = {
   transcribed?: Transcribed;
   /** With `transcribed`, when it was checked: the share of its words found on the first pages. */
   wordsFound?: number;
+  /** With `transcribed`, when the PDF has no text layer to check it against: it rests on the transcriber alone. */
+  unchecked?: true;
   /** The source of the abstract this one replaced. */
   previous?: AbstractSource;
   abstract: string;
@@ -61,9 +65,9 @@ export interface SetAbstractOptions {
   /** With text: replace an abstract already clipped from the PDF. Never arXiv's. */
   replace?: boolean;
   /**
-   * With text, only for a work whose text layer the human marked garbled: where the text came from, the
-   * page images (`pages`, an agent reading the PDF) or the human (`human`). It needn't be in the text word
-   * for word, only mostly made of its words.
+   * With text, only for a work whose text layer the human marked garbled or whose PDF has none: where the
+   * text came from, the page images (`pages`, an agent reading the PDF) or the human (`human`). It needn't
+   * be in a garbled text word for word, only mostly made of its words; with no text layer it isn't checked.
    */
   transcribed?: Transcribed;
 }
@@ -83,16 +87,19 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
   const head = { key, ...(meta.title ? { title: meta.title } : {}) };
 
   const garbled = meta.text?.garbled;
+  // pdftotext's own finding that the PDF has no usable text layer: no mark is needed to transcribe from its pages.
+  const noText = Boolean(meta.pdf?.file) && meta.text?.status === 'unavailable';
   if (opts.transcribed !== undefined && opts.text === undefined) throw new Error('transcribed goes with text: the abstract transcribed. Nothing was changed.');
-  if (opts.transcribed !== undefined && !garbled) {
+  if (opts.transcribed !== undefined && !garbled && !noText) {
     throw new Error(
-      `transcribed is only for a work whose text layer the human marked garbled, and ${key}'s isn't. ` +
-        `Copy the abstract from its text (pubkb_read_text) and leave transcribed out. Nothing was changed.`,
+      `transcribed is only for a work whose PDF has no text layer, or whose text layer the human marked garbled, and ${key}'s ` +
+        `has one that isn't marked. Copy the abstract from its text (pubkb_read_text) and leave transcribed out. Nothing was changed.`,
     );
   }
 
   let next: { text: string; source: AbstractSource; clippedBy?: 'hand'; transcribed?: Transcribed };
   let wordsFound: number | undefined;
+  let unchecked = false;
   if (opts.text !== undefined) {
     const text = tidy(opts.text);
     if (text.length < MIN_ABSTRACT) throw new Error(`That abstract is ${text.length} characters; an abstract has at least ${MIN_ABSTRACT}.`);
@@ -106,10 +113,21 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
     if (current && !opts.replace) {
       throw new Error(`${key} already has an abstract from the PDF (clipped or transcribed). Pass replace to replace it. Nothing was changed.`);
     }
-    if (meta.text?.status !== 'ok' || !meta.pdf?.file) {
+    if (noText && !opts.transcribed) {
+      throw new Error(
+        `${key}'s PDF has no text layer (pdftotext found none), so a clipping can't be checked against it. If the abstract was ` +
+          `transcribed from its pages (pdfPath) as printed, or given by the human, say so with transcribed (pages or human). Nothing was changed.`,
+      );
+    }
+    if (!noText && (meta.text?.status !== 'ok' || !meta.pdf?.file)) {
       throw new Error(`${key} has no usable text, so a clipping can't be checked against the PDF. Nothing was changed.`);
     }
-    if (opts.transcribed) {
+    if (opts.transcribed && noText) {
+      // Nothing to check it against: no word-share, and the result says it's unchecked.
+      unchecked = true;
+      warnings.push(`${key}'s PDF has no text layer, so this abstract wasn't checked against it: it rests on the transcription alone.`);
+      next = { text, source: 'pdf', transcribed: opts.transcribed };
+    } else if (opts.transcribed) {
       const share = await wordShare(ctx, key, text);
       if (share.of === 0) throw new Error(`That abstract has no words of four letters or more to check against ${key}'s pages. Nothing was changed.`);
       wordsFound = Math.round((share.found / share.of) * 100) / 100;
@@ -148,6 +166,12 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
           `Read the abstract from the PDF's pages (pdfPath) and pass it as text, with transcribed: pages. Nothing was changed.`,
       );
     }
+    if (noText) {
+      throw new Error(
+        `${key}'s PDF has no text layer (pdftotext found none), so pubkb can't clip an abstract from it, and it has no arXiv ID. ` +
+          `Read the abstract from the PDF's pages (pdfPath) and pass it as text, with transcribed: pages. Nothing was changed.`,
+      );
+    }
     const text = await clipFromPdf(ctx, key, meta);
     if (!text) {
       throw new Error(
@@ -178,6 +202,7 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
     ...(next.clippedBy ? { clippedBy: next.clippedBy } : {}),
     ...(next.transcribed ? { transcribed: next.transcribed } : {}),
     ...(wordsFound !== undefined ? { wordsFound } : {}),
+    ...(unchecked ? { unchecked: true as const } : {}),
     ...(current ? { previous: current } : {}),
     abstract: next.text,
     warnings,

@@ -15,7 +15,7 @@ import { addAuthors } from '../src/core/authors.ts';
 import type { FetchFn } from '../src/core/http.ts';
 import { fileAsReprint } from '../src/core/reprint.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
-import { AliasIndex, readMeta } from '../src/core/meta.ts';
+import { AliasIndex, readMeta, writeMeta } from '../src/core/meta.ts';
 import { OpenAlexClient, type Work } from '../src/core/openalex.ts';
 import { popplerVersion } from '../src/core/pdftotext.ts';
 import { makePdf } from '../src/core/synthetic-pdf.ts';
@@ -978,6 +978,78 @@ test('setAbstract: a clipping by hand is written only if the PDF has it word for
   }
 });
 
+test('a PDF with no text layer: an abstract transcribed from its pages, without a mark, filed unchecked', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY]));
+  try {
+    const brain = new FakeBrain();
+    h.ctx.brain = new BrainWriter({ client: brain.client, brainId: BRAIN_ID, libraryDir: h.lib, config: { port: 8780, publicAbstracts: 'arxiv-cc0' } });
+    await h.drop('scan.pdf', makePdf({ pages: [['.'], ['.']] }));
+    const review = one(await h.run(), 'review');
+    one(await h.run(path.join(h.lib, review.movedTo), { id: '10.5555/jsr.2021.42' }), 'added');
+    assert.equal((await readMeta(h.lib, 'W200')).text?.status, 'unavailable');
+    const printed = 'We draw no edges and count them carefully, then we count them again, as printed on the scan.';
+
+    // Nothing to clip, and nothing to check a clipping against: both point to transcribed.
+    await assert.rejects(setAbstract(h.ctx, 'W200'), /W200's PDF has no text layer .* so pubkb can't clip .*transcribed: pages/);
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: printed }), /W200's PDF has no text layer .* say so with transcribed/);
+    // No mark is needed, and none can be made.
+    await assert.rejects(markGarbled(h.lib, 'W200', { by: 'human' }), /nothing to mark garbled\. An abstract transcribed from its pages needs no mark/);
+    assert.equal((await readMeta(h.lib, 'W200')).abstract, undefined);
+
+    // Transcribed from the pages: filed as such, unchecked, never public.
+    const r = await setAbstract(h.ctx, 'W200', { text: printed, transcribed: 'pages' });
+    assert.deepEqual([r.result, r.source, r.transcribed, r.clippedBy, r.wordsFound, r.unchecked], ['added', 'pdf', 'pages', undefined, undefined, true]);
+    assert.ok(r.warnings.some((w) => /no text layer, so this abstract wasn't checked against it/.test(w)), r.warnings.join('\n'));
+    assert.equal(await readFile(h.paths.abstract('W200'), 'utf8'), `${printed}\n`);
+    assert.deepEqual((await readMeta(h.lib, 'W200')).abstract, { file: 'abstract/W200.md', source: 'pdf', public: false, transcribed: 'pages' });
+    assert.ok(!brain.attachments.some((a) => a.location === 'abstract.md'), 'never attached to the brain');
+    const same = await setAbstract(h.ctx, 'W200', { text: printed, transcribed: 'pages' });
+    assert.deepEqual([same.result, same.transcribed], ['unchanged', 'pages']);
+
+    // Another one replaces it only with replace.
+    const human = printed.replace('as printed on the scan', 'as the human typed it');
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: human, transcribed: 'human' }), /Pass replace/);
+    const swapped = await setAbstract(h.ctx, 'W200', { text: human, transcribed: 'human', replace: true });
+    assert.deepEqual([swapped.result, swapped.transcribed, swapped.previous, swapped.unchecked], ['replaced', 'human', 'pdf', true]);
+
+    // A published PDF with text and no abstract heading replaces the scan: the transcribed abstract is kept.
+    const published = makePdf({
+      pages: [['Journal of Synthetic Results 12 (2021) 1-20', 'doi:10.5555/jsr.2021.42', 'Edges We Never Drew', 'Ada Lovelace and Alan Turing', '1 Introduction', ...body(5)]],
+    });
+    await h.drop('published.pdf', published);
+    const replaced = one(await h.run(), 'replaced');
+    assert.ok(replaced.warnings.some((w) => /the one the human gave the PDF it replaced is kept/.test(w)), replaced.warnings.join('\n'));
+    const final = await readMeta(h.lib, 'W200');
+    assert.equal(final.text?.status, 'ok');
+    assert.deepEqual(final.abstract, { file: 'abstract/W200.md', source: 'pdf', public: false, transcribed: 'human' });
+    assert.equal(await readFile(h.paths.abstract('W200'), 'utf8'), `${human}\n`);
+    // Now its text layer is there and unmarked: transcribed is refused.
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: printed, transcribed: 'pages', replace: true }), /W200's has one that isn't marked/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a PDF with no text layer: transcribed never replaces arXiv\'s abstract', { skip }, async () => {
+  const h = await harness();
+  try {
+    await h.drop('scan.pdf', makePdf({ pages: [['.'], ['.']] }));
+    const review = one(await h.run(), 'review');
+    one(await h.run(path.join(h.lib, review.movedTo), { id: '10.5555/jsr.2021.42' }), 'added');
+    // As if arXiv's abstract had been filed for it.
+    const meta = await readMeta(h.lib, 'W200');
+    await writeFile(h.paths.abstract('W200'), 'An abstract from arXiv, long enough to be one, about edges never drawn.\n');
+    await writeMeta(h.lib, { ...meta, abstract: { file: 'abstract/W200.md', source: 'arxiv', public: true } });
+    await assert.rejects(
+      setAbstract(h.ctx, 'W200', { text: 'We draw no edges and count them carefully, then we count them again.', transcribed: 'pages', replace: true }),
+      /W200 has arXiv's abstract, which a clipping never replaces/,
+    );
+    assert.equal((await readMeta(h.lib, 'W200')).abstract?.source, 'arxiv');
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('a garbled text layer, on the human\'s word: no clipping from it; an abstract transcribed from the pages, weakly checked; reversible', { skip }, async () => {
   const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY]));
   try {
@@ -1005,7 +1077,7 @@ test('a garbled text layer, on the human\'s word: no clipping from it; an abstra
 
     // Before the human's word: the clean abstract isn't in the text, and transcribed is refused.
     await assert.rejects(setAbstract(h.ctx, 'W200', { text: clean }), /isn't in W200's text word for word.*Copy it from the extracted text/);
-    await assert.rejects(setAbstract(h.ctx, 'W200', { text: clean, transcribed: 'pages' }), /only for a work whose text layer the human marked garbled, and W200's isn't/);
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: clean, transcribed: 'pages' }), /only for a work whose PDF has no text layer, or whose text layer the human marked garbled, and W200's has one that isn't marked/);
     assert.equal((await markGarbled(h.lib, 'W200', { by: 'human', clear: true })).result, 'unchanged');
 
     // The human marks it: who, when and why go in the meta file. Again: unchanged, the first mark kept.
@@ -1055,7 +1127,7 @@ test('a garbled text layer, on the human\'s word: no clipping from it; an abstra
     assert.equal(after.text?.garbled, undefined);
     assert.equal(after.text?.status, 'ok');
     assert.equal(after.abstract?.transcribed, 'human');
-    await assert.rejects(setAbstract(h.ctx, 'W200', { text: clean, transcribed: 'pages', replace: true }), /W200's isn't/);
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: clean, transcribed: 'pages', replace: true }), /W200's has one that isn't marked/);
 
     // The published PDF replaces the scan: it keeps the transcribed abstract, but not the mark, which was
     // about the scan's text layer.

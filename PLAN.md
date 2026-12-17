@@ -205,6 +205,14 @@ Each phase ends with something that works on its own.
       0.48: it catches the wrong paper, not a paraphrase. A replacement PDF
       drops the mark (it was about the old text layer); a reprint re-filing
       keeps it (DATA-MODEL.md, "A garbled text layer").
+- [x] **Transcribed abstracts for a PDF with no text layer.** First case:
+      W134510267 (van Emde Boas, *Machine Models and Simulations*, filed with
+      a scan of the 1988 ITLI draft): `text.status: "unavailable"`, so it
+      couldn't be marked garbled, and no abstract could be filed. Now
+      `transcribed` is allowed there without a mark: "unavailable" is
+      pdftotext's own finding, not a judgment. With no text the weak check
+      can't run, so it's skipped, not faked: no `wordsFound`, `unchecked:
+      true` and a warning. Everything else is as for a garbled layer.
 
 - [x] **Author candidates: read-only, for the human to choose.** OpenAlex
       can list an author with `author.id` null (first case: Xavier Leroy on
@@ -231,8 +239,8 @@ Each phase ends with something that works on its own.
       open are where the new PDF goes (it's a different file, so a new
       SHA-256), whether `pdf.sha256` keeps the original's, and whether the
       mark comes off by itself. Also for a PDF pdftotext found no text in at
-      all (`status: "unavailable"`), which can't be marked, so an abstract
-      transcribed from its pages can't be filed yet either.
+      all (`status: "unavailable"`), which can't be marked; an abstract
+      transcribed from its pages can be filed already, unchecked.
 
 - [ ] **Translations.** First case: W1953389930, a Russian translation (on
       arXiv, by the translator) of chapter 7 of Fernández, *Models of

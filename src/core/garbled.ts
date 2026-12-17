@@ -47,7 +47,10 @@ export async function markGarbled(libraryDir: string, workRef: string, opts: Mar
 
   if (mark) return { result: 'unchanged', ...head, garbled: mark };
   if (meta.text?.status !== 'ok' || !meta.text.file) {
-    throw new Error(`${key} has no text layer pubkb uses (its text is unavailable), so there is nothing to mark garbled. Nothing was changed.`);
+    throw new Error(
+      `${key} has no text layer pubkb uses (its text is unavailable), so there is nothing to mark garbled. An abstract transcribed ` +
+        `from its pages needs no mark: pass it with transcribed (pages or human). Nothing was changed.`,
+    );
   }
   const garbled: GarbledMark = { at: (opts.now ?? (() => new Date()))().toISOString(), by: opts.by, ...(note ? { note } : {}) };
   await writeMeta(libraryDir, { ...meta, text: { ...meta.text, garbled } });

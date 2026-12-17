@@ -307,7 +307,7 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     if (clipped) abstract = { text: clipped, source: 'pdf' };
   }
   // A PDF that replaces another keeps the abstract set by hand for it (clipped, or transcribed from the
-  // pages of a garbled text layer), when nothing better was found.
+  // pages of a PDF whose text layer was garbled or missing), when nothing better was found.
   let clippedBy: 'hand' | undefined;
   let transcribed: Transcribed | undefined;
   const handSet = previous?.abstract?.clippedBy === 'hand' || previous?.abstract?.transcribed;

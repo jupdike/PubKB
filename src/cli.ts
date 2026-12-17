@@ -62,10 +62,12 @@ Commands:
                     stdin): an abstract clipped by hand from the work's text,
                     written only if the PDF's text has it word for word.
                     --replace: replace an earlier clipping (never arXiv's).
-                    --transcribed, only for a text layer marked garbled: the
-                    abstract was transcribed from the page images (pages) or
-                    is the human's (human); it needn't be in the text, only
-                    mostly made of its words.
+                    --transcribed, only for a text layer marked garbled or a
+                    PDF with none (text unavailable): the abstract was
+                    transcribed from the page images (pages) or is the
+                    human's (human). For a garbled layer it needn't be in the
+                    text, only mostly made of its words; with no text layer
+                    it can't be checked, and is filed as unchecked.
   garbled <work> [--note <why>] [--clear] [--json]
                     The human's word that the PDF's text layer is garbled (a
                     scan with a poor OCR layer): recorded in the meta file
@@ -525,7 +527,7 @@ async function abstractCommand(args: string[]): Promise<number> {
   if (asJson) console.log(JSON.stringify({ ...r, usage: { arxiv: arxiv.usage } }, null, 2));
   else {
     const how = r.transcribed
-      ? ` (transcribed: ${r.transcribed}${r.wordsFound !== undefined ? `, ${Math.round(r.wordsFound * 100)}% of its words in the text` : ''})`
+      ? ` (transcribed: ${r.transcribed}${r.wordsFound !== undefined ? `, ${Math.round(r.wordsFound * 100)}% of its words in the text` : ''}${r.unchecked ? ', unchecked: the PDF has no text layer' : ''})`
       : r.clippedBy
         ? ` (clipped by ${r.clippedBy})`
         : '';
