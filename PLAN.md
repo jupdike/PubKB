@@ -284,3 +284,52 @@ Each phase ends with something that works on its own.
       has made, and never remake one the brain no longer has). The second
       needs no new command, but it also means a link lost by accident stays
       lost.
+- [ ] **Merging Person thoughts, on the human's word.** OpenAlex splits
+      some people into several author records, and pubkb rightly makes one
+      Person per author ID (rule 7), so one human can end up with several
+      Persons. First case: Peter van Emde Boas, whom OpenAlex lists as
+      A5111853114 (163 works), A5046429639 (35), A5110321257 (7) and
+      A5166890364 (1), none with an ORCID; two of them became Persons. The
+      human merged them by hand: the survivor (the one with his ORCID,
+      0009-0002-8627-0126, recorded by `pubkb_verify_person`) carries every
+      author ID as an `OpenAlex` URL, so sync finds it by any of them, and
+      the other thought is deleted. The two IDs with no Person yet were
+      attached to it in advance, by hand. What was learned doing it:
+      - **Order: delete, then attach.** TheBrain refuses a URL attachment
+        that another thought in the brain already carries. Seen through
+        TheBrain's MCP server: it said "already attached" and attached
+        nothing while the duplicate existed, and attached the same URL once
+        the duplicate was deleted. If the local API answers 409 there, as is
+        likely, `addUrl` reads it as done, silently. So the duplicate has to
+        go before its IDs can move. Nothing syncs on its own, so the gap
+        between the two steps is safe.
+      - **An ORCID doesn't stop new duplicates by itself.** Sync tries the
+        ORCID first, but only when OpenAlex lists one for the authorship; an
+        ORCID with no works (as here) never appears there, so new works come
+        in by author ID. The survivor needs those IDs attached.
+      - **Bug: `#entity` rewrites the block from one work.** When it attaches
+        a new identifier to a Person, it writes the block from that work's
+        authorship, with one `openalex:` value, dropping the IDs a merge put
+        there. Fix: the block lists every OpenAlex author URL the thought
+        carries (`openalex: A…, A…`), read from its attachments.
+      Proposed:
+      - `pubkb merge-persons <keep> <other…>` and `pubkb_merge_persons`: the
+        survivor is named by thought ID or ORCID, never by name. It links
+        the survivor to the others' works (`Authored`, and `Affiliated` from
+        their Organizations), records the IDs to move, and tells the human
+        which thoughts to delete. Since it deletes nothing (rule 10), the
+        IDs move in a second run (`--finish`) once the duplicates are gone.
+        Before that, sync warns "several thoughts carry …" and links
+        nothing, which is safe.
+      - Claiming in advance: the same tool with author IDs that have no
+        Person yet (`--ids A…`), so future ingests link to the survivor
+        instead of making new Persons. The human's word, as ever.
+      - Detection that only suggests: ingest warns "possible duplicate of
+        <thought>" when it makes a Person whose normalized name another
+        Person has, and `pubkb doctor` lists such pairs. A name is a reason
+        to look, never an identity.
+      - Namesakes the human has judged apart: a `Different person` jump link
+        (the counterpart of `Same work`), which doctor skips.
+      Open: whether to report split author records upstream to OpenAlex, and
+      whether an author record OpenAlex later merges (its `ids/` redirect)
+      should move the URL on its own.
