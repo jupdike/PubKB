@@ -430,6 +430,7 @@ thoughts, so pubkb can tell it for any link, whoever made it:
 | `Published in` | Venue → Publication | Publication → Venue | The published version's venue. |
 | `Same work` | jump | — | Rare: only when two versions really are separate works with separate thoughts (a tech report and a much-revised journal paper, say). A preprint and its published version share one thought instead. Made by `pubkb_link_same_work`, never over a link the two thoughts already have, except a Cites link with `replaceCites` (below). |
 | `Member of` | Organization → Person | — | Optional, informational, can be many-to-one. Not made yet: pubkb has nothing that makes this link. |
+| `Chapter of` | jump | — | A chapter and the volume containing it (a proceedings book, say), when both have thoughts of their own. Made by hand, never by pubkb (below). |
 
 - **Making the types.** `pubkb init` (or the first sync that needs one) finds
   each type by name or creates it, and records its ID in `data/brain.json`. A
@@ -464,6 +465,22 @@ thoughts, so pubkb can tell it for any link, whoever made it:
   human changes the link in TheBrain) becomes the `Same work` jump. It's
   changed in place, its relation and then its type, never deleted (CLAUDE.md,
   rule 10). A link the human gave another type stays, flag or not.
+- **Chapters and their volumes.** When the library holds both a volume and a
+  chapter of it as separate works (each with its own OpenAlex record and DOI),
+  the two are joined by a `Chapter of` jump. First case: *Types by Need*
+  (W2933535240, DOI 10.1007/978-3-030-17184-1_15), cut by the human from the
+  ESOP 2019 proceedings (W2949929386), which stays in the library. pubkb
+  neither makes this link nor creates the type (`pubkb init` and `LINK_TYPES`
+  leave it out); the human makes it in TheBrain, or an agent does with
+  TheBrain's MCP `brain_link`, creating the type the first time. Two rules
+  follow from how pubkb reads links:
+  - **A jump, not parent → child.** pubkb reads a Publication's Publication
+    children as works citing it (`pubkb_cited_by` with scope `brain`, and
+    `Cites` typing), so a volume → chapter link would count the chapter as
+    citing the volume.
+  - **Typed when made.** `linkTypeFor` types an untyped jump between two
+    Publications `Same work`, so an untyped chapter link would be mistyped by
+    the next `pubkb links` or sync. A typed link keeps its type.
 - **A plan without link types.** TheBrain needs a paid plan for link types;
   without one the API answers 403 `LinkTypesNeedPaidSubscription`. pubkb then
   makes its links untyped, with a warning, and `pubkb links` stops with an
