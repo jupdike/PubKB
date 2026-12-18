@@ -538,7 +538,9 @@ page) and `/chart/citations.svg` draw the library's citations as an SVG:
   the thought; in a browser, the app.
 
 Graphviz's `neato` draws it, with every position given (`neato -n2`); pubkb
-computes the layout. The SVG is kept in `data/chart/citations.svg`, with
+computes the layout. `neato` is looked for on `PATH`, then in
+`/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`, since launchd starts
+`pubkb serve` with a minimal `PATH`. The SVG is kept in `data/chart/citations.svg`, with
 `citations.json` holding a SHA-256 of every meta file (and the brain ID and the
 chart's version) it was drawn from, so it's drawn again only when the library changes. `pubkb
 chart --out <file>` also writes it elsewhere, as SVG, PDF or PNG.

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { chartDot, chartGraph, chartPage, citationChart, graphvizVersion, transitiveReduction, withHoverReveal } from '../src/core/chart.ts';
+import { chartDot, chartGraph, chartPage, citationChart, graphvizPath, graphvizVersion, transitiveReduction, withHoverReveal } from '../src/core/chart.ts';
 import { ensureLibraryDirs } from '../src/core/library.ts';
 import { readMeta, type WorkMeta, writeMeta } from '../src/core/meta.ts';
 import { thoughtLink } from '../src/core/urls.ts';
@@ -115,4 +115,11 @@ test('citationChart: drawn once, then from data/chart/ until a meta file changes
   } finally {
     await t.cleanup();
   }
+});
+
+test('graphvizPath: PATH first, then the usual install folders (launchd gives pubkb serve a minimal PATH)', { skip: noGraphviz }, async () => {
+  const onPath = await graphvizPath('neato');
+  assert.ok(path.isAbsolute(onPath), onPath);
+  assert.ok(path.isAbsolute(await graphvizPath('neato', '/usr/bin:/bin')), 'found without Homebrew on PATH');
+  assert.equal(await graphvizPath('no-such-graphviz-tool', ''), 'no-such-graphviz-tool');
 });

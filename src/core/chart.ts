@@ -12,7 +12,9 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { readJsonIfExists, writeFileAtomic, writeJsonAtomic } from './fsutil.ts';
 import { libraryPaths } from './library.ts';
 import { listMetaKeys, readMeta, type WorkMeta } from './meta.ts';
@@ -344,10 +346,26 @@ export class GraphvizError extends Error {
   override name = 'GraphvizError';
 }
 
+/**
+ * Where Graphviz is installed, besides PATH: launchd starts `pubkb serve` with a minimal PATH, without
+ * Homebrew's folders.
+ */
+const GRAPHVIZ_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
+
+/** A Graphviz tool's path: the first on PATH, then in GRAPHVIZ_DIRS; the bare name when it's in neither. */
+export async function graphvizPath(tool: string, envPath = process.env.PATH ?? ''): Promise<string> {
+  for (const dir of [...envPath.split(path.delimiter).filter(Boolean), ...GRAPHVIZ_DIRS]) {
+    const candidate = path.join(dir, tool);
+    if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
+  }
+  return tool;
+}
+
 /** Runs a Graphviz tool with `input` on stdin; its stdout. */
-export function runGraphviz(tool: string, args: string[], input: string, timeoutMs = 60_000): Promise<Buffer> {
+export async function runGraphviz(tool: string, args: string[], input: string, timeoutMs = 60_000): Promise<Buffer> {
+  const command = await graphvizPath(tool);
   return new Promise((resolve, reject) => {
-    const child = spawn(tool, args, { stdio: ['pipe', 'pipe', 'pipe'], timeout: timeoutMs });
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], timeout: timeoutMs });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout.on('data', (b: Buffer) => out.push(b));
@@ -365,9 +383,10 @@ export function runGraphviz(tool: string, args: string[], input: string, timeout
 }
 
 /** Graphviz's version, from `neato -V` (which prints it to stderr); null when it isn't installed. */
-export function graphvizVersion(): Promise<string | null> {
+export async function graphvizVersion(): Promise<string | null> {
+  const command = await graphvizPath('neato');
   return new Promise((resolve) => {
-    const child = spawn('neato', ['-V'], { timeout: 10_000 });
+    const child = spawn(command, ['-V'], { timeout: 10_000 });
     let text = '';
     child.stdout.on('data', (b: Buffer) => (text += b.toString()));
     child.stderr.on('data', (b: Buffer) => (text += b.toString()));
