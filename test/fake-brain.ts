@@ -158,6 +158,13 @@ export class FakeBrain {
       if (a === 'tags') return json(200, this.#listed(4));
       const t = this.thoughts.get(a!);
       if (!t) return notFound;
+      if (method === 'PATCH' && !b) {
+        for (const op of body as { op: string; path: string; value: unknown }[]) {
+          if (op.op !== 'replace' || op.path !== '/name') return json(400, 'fake brain: only replace on /name');
+          t.name = String(op.value);
+        }
+        return json(200, t);
+      }
       if (b === 'graph') return json(200, this.#graph(t));
       return json(200, t);
     }

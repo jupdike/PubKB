@@ -266,7 +266,10 @@ Each phase ends with something that works on its own.
 - [x] **Surnames: ORCID's family name, else a guess.** For labels ("Peyton
       Jones et al.") and, later, sorting Persons. Each author in a meta file
       gets `surname` and `surnameFrom` (`orcid` or `guess`), and the Person
-      block shows them; thought names stay the display name. ORCID's public
+      block shows them. Person thoughts are named to sort by surname,
+      "(Simon) Peyton Jones": at creation, and by `pubkb surnames` while the
+      name is still a display name pubkb gave it; a name the human chose
+      stays, and so does one already in that form. ORCID's public
       API needs no key, and every answer is cached in `data/cache/orcid/`.
       Writes that make a meta file fill them in; `pubkb surnames` backfills
       the library and the Person blocks, and doctor counts what's missing.

@@ -167,6 +167,11 @@ export class TheBrainClient {
 
   // ---- Links ---------------------------------------------------------------
 
+  /** Renames a thought: the one rename pubkb makes is a Person's, to sort by surname (DATA-MODEL.md, "Surnames"). */
+  async renameThought(brainId: string, id: string, name: string): Promise<void> {
+    await this.#send('PATCH', `v2/thoughts/${enc(brainId)}/${enc(id)}`, [{ op: 'replace', path: '/name', value: name }], PATCH_TYPE);
+  }
+
   async getLink(brainId: string, a: string, b: string): Promise<Link | undefined> {
     return notFoundAsUndefined(this.#get<Link>(`v2/links/${enc(brainId)}/${enc(a)}/${enc(b)}`));
   }

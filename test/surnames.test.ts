@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { BrainWriter, pubkbBlockOf } from '../src/core/brain.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
 import { readMeta, type WorkMeta, writeMeta } from '../src/core/meta.ts';
-import { firstAuthorLabel, guessSurname, librarySurnames, OrcidClient, spelledAsName, withSurnames } from '../src/core/surnames.ts';
+import { firstAuthorLabel, guessSurname, librarySurnames, OrcidClient, sortableName, spelledAsName, withSurnames } from '../src/core/surnames.ts';
 import { FakeBrain } from './fake-brain.ts';
 import { BRAIN_ID, fakeFetch, json, refused } from './helpers.ts';
 
@@ -129,6 +129,22 @@ test('firstAuthorLabel: the first author by position, with "et al." when there a
   assert.equal(firstAuthorLabel([]), undefined);
 });
 
+test('sortableName: the given names in parentheses, before the surname; nothing when the name has no such split', () => {
+  assert.equal(sortableName('Simon Peyton Jones', 'Peyton Jones'), '(Simon) Peyton Jones');
+  assert.equal(sortableName('Robert Endre Tarjan', 'Tarjan'), '(Robert Endre) Tarjan');
+  assert.equal(sortableName('Peter van Emde Boas', 'van Emde Boas'), '(Peter) van Emde Boas');
+  assert.equal(sortableName('Guy L. Steele Jr.', 'Steele'), '(Guy L.) Steele Jr.', 'a suffix stays after the surname');
+  assert.equal(sortableName('Peyton Jones, Simon', 'Peyton Jones'), '(Simon) Peyton Jones');
+  assert.equal(sortableName('Šimon Peyton jones', 'Peyton Jones'), '(Šimon) Peyton jones', 'matched ignoring case and accents; spelled as the name has it');
+  // Idempotent: a name already in this form is returned as it is.
+  assert.equal(sortableName('(Simon) Peyton Jones', 'Peyton Jones'), '(Simon) Peyton Jones');
+  assert.equal(sortableName(sortableName('Ugo Dal Lago', 'Dal Lago')!, 'Dal Lago'), '(Ugo) Dal Lago');
+  // No given names, or the surname isn't in the name: nothing to do.
+  assert.equal(sortableName('Plato', 'Plato'), undefined);
+  assert.equal(sortableName('Simon Peyton Jones', 'Marlow'), undefined);
+  assert.equal(sortableName('Simon Peyton Jones', undefined), undefined);
+});
+
 test('librarySurnames: fills the meta files, then each Person block, once; a second run writes nothing', async () => {
   const lib = await mkdtemp(path.join(tmpdir(), 'pubkb-surnames-lib-'));
   try {
@@ -159,7 +175,18 @@ test('librarySurnames: fills the meta files, then each Person block, once; a sec
     assert.deepEqual(r.authors, { total: 4, orcid: 3, guess: 1, none: 0 });
     assert.equal(r.worksChanged, 2);
     assert.equal(r.orcidRequests, 2, 'one request per ORCID, not per authorship');
-    assert.deepEqual(r.persons, { updated: 3, unchanged: 0, none: 0, ambiguous: [] });
+    assert.deepEqual(r.persons, {
+      updated: 3,
+      unchanged: 0,
+      none: 0,
+      ambiguous: [],
+      renamed: [
+        { from: 'Simon Peyton Jones', to: '(Simon) Peyton Jones' },
+        { from: 'Claudio Sacerdoti Coen', to: '(Claudio) Sacerdoti Coen' },
+        { from: 'Ugo Dal Lago', to: '(Ugo) Dal Lago' },
+      ],
+      kept: [],
+    });
     assert.deepEqual(
       (await readMeta(lib, 'W2')).authors!.map((a) => [a.name, a.surname, a.surnameFrom]),
       [
@@ -167,19 +194,30 @@ test('librarySurnames: fills the meta files, then each Person block, once; a sec
         ['Ugo Dal Lago', 'Dal Lago', 'guess'],
       ],
     );
-    const person = brain.byName('Claudio Sacerdoti Coen', 1)[0]!.id;
+    const person = brain.byName('(Claudio) Sacerdoti Coen', 1)[0]!.id;
     assert.equal(pubkbBlockOf(brain.notes.get(person)!), `orcid: ${CSC}\nopenalex: A2\nsurname: Sacerdoti Coen\nsurname_from: orcid`);
 
+    const writes = brain.client.usage.writes;
     const again = await librarySurnames(lib, orcid(), writer());
     assert.equal(again.worksChanged, 0);
     assert.equal(again.orcidRequests, 0);
-    assert.deepEqual(again.persons, { updated: 0, unchanged: 3, none: 0, ambiguous: [] });
+    assert.deepEqual(again.persons, { updated: 0, unchanged: 3, none: 0, ambiguous: [], renamed: [], kept: [] });
+    assert.equal(brain.client.usage.writes, writes, 'idempotent: nothing renamed or written twice');
+    assert.deepEqual(brain.ofType('Person').map((p) => p.name).sort(), ['(Claudio) Sacerdoti Coen', '(Simon) Peyton Jones', '(Ugo) Dal Lago']);
+
+    // A name the human gave a Person is theirs: reported, never renamed.
+    const ugo = brain.byName('(Ugo) Dal Lago', 1)[0]!.id;
+    brain.thoughts.get(ugo)!.name = 'Ugo Dal Lago (Bologna)';
+    const hand = await librarySurnames(lib, orcid(), writer());
+    assert.deepEqual(hand.persons?.renamed, []);
+    assert.deepEqual(hand.persons?.kept, ['Ugo Dal Lago (Bologna)']);
+    assert.equal(brain.thoughts.get(ugo)!.name, 'Ugo Dal Lago (Bologna)');
 
     // A Person made after the backfill gets the surname in its block at sync.
     await writeMeta(lib, work('W3', [{ position: 1, name: 'Ada Lovelace', openalex: 'A9', surname: 'Lovelace', surnameFrom: 'guess' }]));
     await writer().syncWork('W3');
-    const ada = brain.byName('Ada Lovelace', 1)[0]!.id;
-    assert.match(pubkbBlockOf(brain.notes.get(ada)!)!, /surname: Lovelace\nsurname_from: guess/);
+    const ada = brain.byName('(Ada) Lovelace', 1)[0]!.id;
+    assert.match(pubkbBlockOf(brain.notes.get(ada)!)!, /surname: Lovelace\nsurname_from: guess/, 'and the sortable name, at creation');
   } finally {
     await rm(lib, { recursive: true, force: true });
   }

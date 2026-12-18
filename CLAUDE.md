@@ -64,8 +64,9 @@ All of these share `src/core/`.
 - `pubkb reprint <work> --of <original>` — re-files a work as a reprint of
   another, under the original's key (DATA-MODEL.md, "Reprints").
 - `pubkb surnames` — gives every author a surname (ORCID's family name, else a
-  guess, marked as one) in the meta files, then in each Person thought's block
-  (DATA-MODEL.md, "Surnames").
+  guess, marked as one) in the meta files, then in each Person thought's block,
+  and names the thought to sort by it, "(Simon) Peyton Jones" (DATA-MODEL.md,
+  "Surnames").
 - `pubkb chart [--out <file>]` — draws the citation chart (DATA-MODEL.md, "The
   citation chart"); `pubkb serve` shows it at `/chart`.
 - `pubkb doctor` — checks that the library and the brain agree, and reports

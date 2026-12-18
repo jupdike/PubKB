@@ -194,7 +194,7 @@ pubkb sync W2741809807            # one work
 pubkb links --check               # count the links that have no link type yet
 pubkb links                       # give them their types
 pubkb merge-persons <keep> <other>  # one person as two Person thoughts (run, delete <other>, run again)
-pubkb surnames                    # authors' surnames from ORCID (else guessed), into meta files and Person blocks
+pubkb surnames                    # authors' surnames from ORCID (else guessed), into meta files and Person blocks; Persons named "(Simon) Peyton Jones"
 ```
 
 Each work becomes a Publication thought with its tags (status, version, year),
@@ -209,7 +209,9 @@ OpenAlex lists one among the other's references; `pubkb_link_same_work` links
 them. A sync is safe to repeat: a work that hasn't changed costs reads and no writes.
 
 pubkb finds thoughts by the ID in the meta file or by an identifier URL
-attached to them, never by name. It never renames a thought, never changes a
+attached to them, never by name. It never renames a thought (except a Person
+still named as pubkb named it, which `pubkb surnames` renames "(Simon) Peyton
+Jones" to sort by surname), never changes a
 type you chose, never changes a link you made (beyond giving an untyped link
 that fits the schema its link type; one you typed keeps your type), and never edits the note below
 the separator. The only things it removes are its own Status and Version

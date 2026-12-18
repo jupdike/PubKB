@@ -473,6 +473,16 @@ thought's block, once per person. It's safe to repeat, and run again it turns a
 guess into ORCID's surname once the record shows one. `pubkb doctor` counts the
 authors still without one.
 
+**Person names sort by surname.** A Person thought is named with the given
+names in parentheses before the surname: "(Simon) Peyton Jones", "(Robert
+Endre) Tarjan", "(Guy L.) Steele Jr.", so TheBrain's alphabetical lists sort
+people by surname. Sync names a new Person so. `pubkb surnames` renames an
+older one, but only while its name is still one of the display names the
+library has for that person, the name pubkb gave it; a name in that form
+already is left as it is (so a second run renames nothing), and a name the
+human chose is reported and left alone. A name with no given names before the
+surname ("Plato") stays as it is.
+
 A surname is for display and sorting (the chart's labels, say). It never
 identifies anyone: people are still told apart only by ORCID or OpenAlex author
 ID (CLAUDE.md, rule 7).
@@ -558,7 +568,8 @@ with the local API's attachment `PATCH` of `/location`.
 ### Thought types
 
 - **Publication** — named by its title.
-- **Person** — named by display name.
+- **Person** — named by display name, with the given names in parentheses
+  before the surname to sort by it: "(Simon) Peyton Jones" (see "Surnames").
 - **Organization** — named by institution name.
 - **Venue** — a journal or conference, named by its display name. Created only
   when there's an OpenAlex source ID, the same rule as for people. Repositories
@@ -677,7 +688,7 @@ they're known, and `reprint` (the reprint's W-id and DOI) for a reprint.
   `openalex: A5111853114, A5166890364, A5046429639, A5110321257`. While a merge
   is pending, `merging:` names the Persons to be deleted (see "Merging Persons").
   `surname` and `surname_from` (`orcid` or `guess`) when the meta files have
-  them (see "Surnames"). The thought's name stays the display name.
+  them (see "Surnames").
 - **Organization:** `ror`, `openalex` (institution ID).
 - **Venue:** `openalex` (source ID), `issn_l` when there is one.
 
@@ -763,7 +774,9 @@ work being synced, so a merged Person keeps all its author IDs. Other lines
 **Idempotent.** A sync reads the thought's graph and note first and writes only
 what's missing, so an unchanged work costs reads and no writes.
 
-**What pubkb leaves alone.** It never renames a thought, never changes a type
+**What pubkb leaves alone.** It never renames a thought (one exception: `pubkb
+surnames` renames a Person whose name is still the display name pubkb gave
+it, to sort by surname; see "Surnames"), never changes a type
 the human set (it sets one only on a thought with none), never changes or
 removes a link it didn't make, and never edits a note below the separator.
 The only removals it makes are to change a Status or Version tag, since with

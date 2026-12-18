@@ -91,7 +91,9 @@ Commands:
                     family name ("Peyton Jones") when the author has an ORCID
                     whose record shows one, else a guess from the name,
                     marked as a guess. Then write each surname into the
-                    Person thought's block. Safe to repeat.
+                    Person thought's block, and rename the thought to sort
+                    by it: "(Simon) Peyton Jones". A name the human chose
+                    is left alone. Safe to repeat.
   chart [--out <file.svg|.pdf|.png>] [--refresh] [--json]
                     Draw the citation chart: the library's works on a ring of
                     years, with their citations. Alone: draws it again if the
@@ -816,6 +818,8 @@ async function surnamesCommand(args: string[]): Promise<number> {
     if (r.persons) {
       const p = r.persons;
       console.log(`Person thoughts: ${p.updated} updated, ${p.unchanged} already had it, ${p.none} not in the brain.`);
+      console.log(`Renamed to sort by surname: ${p.renamed.length}${p.renamed.length ? ` (${p.renamed.slice(0, 3).map((r) => `${r.from} → ${r.to}`).join('; ')}${p.renamed.length > 3 ? '; …' : ''})` : ''}.`);
+      for (const k of p.kept) console.log(`  "${k}" isn't a name the library has for this person (renamed by hand?): left as it is.`);
       for (const x of p.ambiguous) console.log(`  several Person thoughts for ${x}: not written. Merge them first (pubkb merge-persons).`);
     }
     for (const w of r.warnings) console.log(`warning: ${w}`);

@@ -1016,7 +1016,7 @@ test('pubkb_ingest new with authors, then pubkb_add_authors: Person thoughts lin
     assert.equal(more.result, 'added', JSON.stringify(more));
     assert.equal(more.thoughtId, x.thoughtId);
     assert.deepEqual(more.added.map((a: { name: string; position: number }) => [a.position, a.name]), [[2, 'Grace Hopper']]);
-    const grace = h.brain.ofType('Person').find((t) => t.name === 'Grace Hopper')!;
+    const grace = h.brain.ofType('Person').find((t) => t.name === '(Grace) Hopper')!;
     assert.equal(h.brain.linkTypeOf(grace.id, x.thoughtId), 'Authored');
     assert.equal((await h.call('pubkb_add_authors', { work: x.key, authors: ['A3'] })).result, 'unchanged');
 

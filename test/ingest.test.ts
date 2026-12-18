@@ -871,9 +871,9 @@ test('--new with authors: each looked up by OpenAlex author ID or ORCID, Person 
     assert.ok(added.brain && !('error' in added.brain));
     const id = added.brain.thoughtId;
     const people = brain.parentsOf(id).filter((t) => brain.ofType('Person').some((x) => x.id === t.id));
-    assert.deepEqual(people.map((t) => t.name).sort(), ['Ada Lovelace', 'Grace Hopper']);
+    assert.deepEqual(people.map((t) => t.name).sort(), ['(Ada) Lovelace', '(Grace) Hopper'], 'named to sort by surname');
     for (const person of people) assert.equal(brain.linkTypeOf(person.id, id), 'Authored');
-    assert.deepEqual(brain.tagsOf(people.find((t) => t.name === 'Ada Lovelace')!.id), ['Verified'], 'an ORCID makes a Verified Person');
+    assert.deepEqual(brain.tagsOf(people.find((t) => t.name === '(Ada) Lovelace')!.id), ['Verified'], 'an ORCID makes a Verified Person');
     assert.match(pubkbBlockOf(brain.notes.get(id)!) ?? '', /authors: A1 \(1\), A7 \(2\)/);
   } finally {
     await h.cleanup();
@@ -894,7 +894,7 @@ test('addAuthors: the human adds authors to a PKB- work, after the ones it has; 
     assert.equal(first.result, 'added');
     assert.deepEqual(first.authors.map((a) => [a.position, a.openalex]), [[1, 'A1']]);
     const id = (await readMeta(h.lib, work.key)).brain!.thoughtId!;
-    const ada = brain.ofType('Person').find((t) => t.name === 'Ada Lovelace')!;
+    const ada = brain.ofType('Person').find((t) => t.name === '(Ada) Lovelace')!;
     assert.equal(brain.linkTypeOf(ada.id, id), 'Authored');
 
     // Again with a second person: Ada is kept where she is, Alan comes after her.

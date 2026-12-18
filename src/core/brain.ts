@@ -5,7 +5,9 @@
 // Every sync is create-or-upgrade and idempotent: a second run on an
 // unchanged meta file writes nothing. Thoughts are found by ID (the meta
 // file's brain.thoughtId) or by an identifier URL attached to them (OpenAlex,
-// DOI, arXiv, ORCID, ROR), never by name. pubkb never renames a thought,
+// DOI, arXiv, ORCID, ROR), never by name. pubkb never renames a thought
+// (except a Person still named with a display name pubkb gave it, renamed
+// "(Given) Surname" by setPersonSurname to sort by surname),
 // never changes a type the human set, never changes a link the human made
 // (beyond giving an untyped one that fits the schema its link type),
 // and never edits a note below the pubkb block. The only links it removes are
@@ -27,6 +29,7 @@ import { type OpenAlexClient, shortId, workFacts } from './openalex.ts';
 import { writeJsonAtomic } from './fsutil.ts';
 import { HttpError } from './http.ts';
 import { likelySameWork, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './ids.ts';
+import { sortableName } from './surnames.ts';
 import {
   type Attachment,
   type Link,
@@ -498,7 +501,7 @@ export class BrainWriter {
       ].filter((u): u is { name: string; url: string } => Boolean(u));
       if (!personUrls.length) continue;
       const pid = await this.#entity(
-        { type: 'Person', name: a.name || a.openalex || a.orcid!, urls: personUrls, tags: a.orcid ? ['Verified'] : [], block: { orcid: a.orcid, openalex: a.openalex, surname: a.surname, surname_from: a.surnameFrom } },
+        { type: 'Person', name: sortableName(a.name, a.surname) ?? (a.name || a.openalex || a.orcid!), urls: personUrls, tags: a.orcid ? ['Verified'] : [], block: { orcid: a.orcid, openalex: a.openalex, surname: a.surname, surname_from: a.surnameFrom } },
         changes,
         warnings,
       );
@@ -800,10 +803,18 @@ export class BrainWriter {
    * found by ORCID or OpenAlex author ID, never by name. `none`: no thought carries either; `ambiguous`:
    * several do, which is for the human to merge. The block's other lines stay as they are.
    */
-  async setPersonSurname(author: { name: string; orcid?: string; openalex?: string; surname?: string; surnameFrom?: string }): Promise<{
+  async setPersonSurname(
+    author: { name: string; orcid?: string; openalex?: string; surname?: string; surnameFrom?: string },
+    /** Every display name the library has for this person: the names pubkb may have given the thought. */
+    names: string[] = [author.name],
+  ): Promise<{
     result: 'updated' | 'unchanged' | 'none' | 'ambiguous';
     thoughtId?: string;
     ids?: string[];
+    /** The thought was renamed to sort by surname. */
+    renamed?: { from: string; to: string };
+    /** The thought's name isn't one pubkb gave it (the human renamed it): left as it is. */
+    kept?: string;
   }> {
     const urls = [author.orcid && `https://orcid.org/${author.orcid}`, author.openalex && `https://openalex.org/${author.openalex}`].filter(
       (u): u is string => Boolean(u),
@@ -821,7 +832,18 @@ export class BrainWriter {
       'A',
     );
     const written = await this.#writeBlock(found.id, entityBlock(fields), note);
-    return { result: written ? 'updated' : 'unchanged', thoughtId: found.id };
+    const out: Awaited<ReturnType<BrainWriter['setPersonSurname']>> = { result: written ? 'updated' : 'unchanged', thoughtId: found.id };
+    // The name, to sort by surname: "(Simon) Peyton Jones". Only a name pubkb gave the thought (a display
+    // name of this person's), never one the human chose; a name already in this form stays as it is.
+    const current = (graph.activeThought.name ?? '').trim();
+    const target = sortableName(current, author.surname);
+    if (target && target !== current) {
+      if (names.some((n) => n.trim() === current)) {
+        await this.#c.renameThought(this.#b, found.id, target);
+        out.renamed = { from: current, to: target };
+      } else out.kept = current;
+    }
+    return out;
   }
 
   // ---- Merging Person thoughts (pubkb merge-persons) --------------------------------

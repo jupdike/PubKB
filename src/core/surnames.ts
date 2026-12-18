@@ -188,6 +188,29 @@ export async function withSurnames(authors: Author[] | undefined, orcid: OrcidCl
   return { authors: out, changed, warnings };
 }
 
+/**
+ * A person's name as it sorts by surname: the given names in parentheses, then the surname and anything
+ * after it ("(Simon) Peyton Jones", "(Guy L.) Steele Jr."). "Family, Given" becomes "(Given) Family".
+ * Undefined when the name can't be split there: no surname, the surname isn't in the name, or nothing
+ * comes before it (one word, or the surname first already). A name already in this form is returned
+ * as it is.
+ */
+export function sortableName(name: string, surname: string | undefined): string | undefined {
+  const n = name.trim();
+  if (!surname || !n) return undefined;
+  if (/^\(.+\)\s+\S/.test(n)) return n;
+  const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const comma = /^([^,]+),\s*(.+)$/.exec(n);
+  if (comma) return fold(comma[1]!.trim()) === fold(surname.trim()) ? `(${comma[2]!.trim()}) ${comma[1]!.trim()}` : undefined;
+  const words = n.split(/\s+/);
+  const want = surname.trim().split(/\s+/).map(fold);
+  // The last place the surname appears, so a given name equal to it ("Lee Lee") stays a given name.
+  for (let i = words.length - want.length; i > 0; i--) {
+    if (want.every((w, j) => fold(words[i + j]!) === w)) return `(${words.slice(0, i).join(' ')}) ${words.slice(i).join(' ')}`;
+  }
+  return undefined;
+}
+
 /** "Peyton Jones" for one author, "Peyton Jones et al." for more: the first author by position. */
 export function firstAuthorLabel(authors: Author[] | undefined): string | undefined {
   const sorted = [...(authors ?? [])].sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
@@ -204,21 +227,28 @@ export interface LibrarySurnamesResult {
   authors: { total: number; orcid: number; guess: number; none: number };
   /** Requests sent to ORCID; the rest came from the cache. */
   orcidRequests: number;
-  /** Person thoughts whose block got the surname, when the brain was written. */
-  persons?: { updated: number; unchanged: number; none: number; ambiguous: string[] };
+  /**
+   * Person thoughts, when the brain was written: blocks given the surname, thoughts renamed to sort by it,
+   * and names left as they were because the human chose them.
+   */
+  persons?: { updated: number; unchanged: number; none: number; ambiguous: string[]; renamed: { from: string; to: string }[]; kept: string[] };
   warnings: string[];
 }
 
 /** What `librarySurnames` needs from the brain: BrainWriter.setPersonSurname. */
 export interface SurnameBrain {
-  setPersonSurname(a: Author): Promise<{ result: 'updated' | 'unchanged' | 'none' | 'ambiguous'; ids?: string[] }>;
+  setPersonSurname(
+    a: Author,
+    names: string[],
+  ): Promise<{ result: 'updated' | 'unchanged' | 'none' | 'ambiguous'; ids?: string[]; renamed?: { from: string; to: string }; kept?: string }>;
 }
 
 /**
  * `pubkb surnames`: gives every author in the library a surname (ORCID's, else a guess), rewriting
  * only the meta files that change. With `brain`, then writes each person's surname into their Person
  * thought's block, once per person (by ORCID or OpenAlex author ID): a block that already has it
- * isn't written.
+ * isn't written. A Person still named as the library names the person is renamed to sort by surname,
+ * "(Simon) Peyton Jones"; a name the human chose is left alone. Run again, it changes nothing.
  */
 export async function librarySurnames(libraryDir: string, orcid: OrcidClient | undefined, brain?: SurnameBrain): Promise<LibrarySurnamesResult> {
   const keys = await listMetaKeys(libraryDir);
@@ -231,6 +261,7 @@ export async function librarySurnames(libraryDir: string, orcid: OrcidClient | u
   };
   const before = orcid?.requests ?? 0;
   const people = new Map<string, Author>();
+  const names = new Map<string, Set<string>>(); // every display name the library has for each person
   for (const key of keys) {
     const meta = await readMeta(libraryDir, key);
     if (!meta.authors?.length) continue;
@@ -246,15 +277,18 @@ export async function librarySurnames(libraryDir: string, orcid: OrcidClient | u
       const id = a.orcid ?? a.openalex;
       // One entry per person; ORCID's surname wins over a guess from another work's spelling of the name.
       if (id && (!people.has(id) || (a.surnameFrom === 'orcid' && people.get(id)!.surnameFrom !== 'orcid'))) people.set(id, a);
+      if (id) names.set(id, (names.get(id) ?? new Set()).add(a.name));
     }
   }
   result.orcidRequests = (orcid?.requests ?? 0) - before;
   if (brain) {
-    const persons = { updated: 0, unchanged: 0, none: 0, ambiguous: [] as string[] };
-    for (const a of people.values()) {
-      const r = await brain.setPersonSurname(a);
+    const persons: NonNullable<LibrarySurnamesResult['persons']> = { updated: 0, unchanged: 0, none: 0, ambiguous: [], renamed: [], kept: [] };
+    for (const [id, a] of people) {
+      const r = await brain.setPersonSurname(a, [...names.get(id)!]);
       if (r.result === 'ambiguous') persons.ambiguous.push(`${a.name} (${a.orcid ?? a.openalex}): ${r.ids?.join(', ')}`);
       else persons[r.result]++;
+      if (r.renamed) persons.renamed.push(r.renamed);
+      if (r.kept) persons.kept.push(r.kept);
     }
     result.persons = persons;
   }
