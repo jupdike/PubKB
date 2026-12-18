@@ -512,7 +512,8 @@ page) and `/chart/citations.svg` draw the library's citations as an SVG:
 - **Dots.** One per work. A dot's diameter grows with the square of its share
   of the most-cited work's citations (counting citations from library works
   only), so a handful of hubs stand out and the rest stay small. Works with no
-  citations to or from the others are hollow, in a row of their own below.
+  citations to or from the others are hollow (filled white, so they take hover
+  and clicks like the rest), in a row of their own below.
 - **The ring.** Each year with a linked work has a fixed point on an open
   ring, clockwise from the top, oldest first, at equal distances: empty years
   take no room. A work is pulled toward its year's point by a spring, and

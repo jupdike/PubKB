@@ -64,7 +64,7 @@ test('chartGraph: citations between library works (aliases too), and labels with
     assert.deepEqual(linked, ['W1', 'W2', 'W3']);
     assert.match(dot, /"W3" -> "W1" \[class="dash c-W3 c-W1", style=dashed/, 'implied by W3 → W2 → W1');
     assert.match(dot, /"W3" -> "W2";/);
-    assert.match(dot, /"W4" \[tooltip=.*style=""/, 'an isolated work: hollow, in the row below');
+    assert.match(dot, /"W4" \[tooltip=.*fillcolor=white/, 'an isolated work: hollow (filled white, so hover reaches it), in the row below');
     assert.equal((await chartDot(t.lib)).dot, dot, 'the same library always gives the same chart');
     assert.doesNotMatch(dot, /href=/, 'no brain given: no links');
 

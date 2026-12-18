@@ -22,7 +22,7 @@ import { firstAuthorLabel } from './surnames.ts';
 import { thoughtLink } from './urls.ts';
 
 /** Bump when the drawing changes, so cached charts are drawn again. */
-export const CHART_VERSION = 3;
+export const CHART_VERSION = 4;
 
 // Layout knobs, in points (72 to the inch).
 const SPACING = 30; // between consecutive years along the ring
@@ -298,7 +298,8 @@ export async function chartDot(libraryDir: string, opts: ChartOptions = {}): Pro
     );
     isolated.forEach((w, i) => {
       const d = diameter(0, top);
-      L.push(`  ${q(w.key)} [tooltip=${q(xml(w.label))}${href(w)}, width=${d}, height=${d}, style="", pos="${f1(minx + 10 + i * 16)},${f1(row)}!"];`);
+      // Hollow, but filled white: an unfilled SVG shape takes the pointer only on its outline.
+      L.push(`  ${q(w.key)} [tooltip=${q(xml(w.label))}${href(w)}, width=${d}, height=${d}, fillcolor=white, pos="${f1(minx + 10 + i * 16)},${f1(row)}!"];`);
     });
   }
   const newer: ChartStats['newer'] = [];
