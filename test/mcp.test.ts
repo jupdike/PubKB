@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -305,6 +305,17 @@ test('pubkb_chart: draws the chart, attaches its URL to the Publication type tho
     const third = await h.call('pubkb_chart', { attach: false });
     assert.equal(third.drawn, true);
     assert.equal(third.attachment, undefined);
+    // Each dot opens its Publication thought in TheBrain.
+    const svg = await readFile(third.file, 'utf8');
+    assert.equal(svg.match(/xlink:href="brain:\/\/api\.thebrain\.com\//g)?.length, 2);
+
+    // The bare SVG's URL, as pubkb_chart first attached it, is moved to the page, in place.
+    const att = h.brain.attachments.find((x) => x.sourceId === type && x.type === 3)!;
+    att.location = 'http://localhost:8780/chart/citations.svg';
+    const moved = await h.call('pubkb_chart');
+    assert.equal(moved.attachment.result, 'moved');
+    assert.deepEqual(h.brain.urlsOf(type), ['Citation chart http://localhost:8780/chart']);
+    assert.equal((await h.call('pubkb_chart')).attachment.result, 'present');
   } finally {
     await h.cleanup();
   }

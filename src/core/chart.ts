@@ -3,9 +3,10 @@
 //
 // Layout: each year with a linked work gets a fixed anchor on the ring. A work is pulled to its year's
 // anchor by a spring, and toward the works it cites and is cited by (skeleton citations harder); works
-// near each other push apart. The skeleton is the transitive reduction: a citation A → C is left out
-// of it when A reaches C through other citations. Skeleton citations are drawn thick; the others are
-// dashed, and in the SVG they show only while the pointer is on one of their two dots.
+// near each other push apart. Each dot links to its Publication thought (brain://). The skeleton is
+// the transitive reduction: a citation A → C is left out of it when A reaches C through other
+// citations. Skeleton citations are drawn thick; the others are dashed, and in the SVG they show only
+// while the pointer is on one of their two dots.
 //
 // Graphviz's neato draws it (`neato -n2`: the positions are given, it routes the edges).
 
@@ -16,9 +17,10 @@ import { readJsonIfExists, writeFileAtomic, writeJsonAtomic } from './fsutil.ts'
 import { libraryPaths } from './library.ts';
 import { listMetaKeys, readMeta, type WorkMeta } from './meta.ts';
 import { firstAuthorLabel } from './surnames.ts';
+import { thoughtLink } from './urls.ts';
 
 /** Bump when the drawing changes, so cached charts are drawn again. */
-export const CHART_VERSION = 2;
+export const CHART_VERSION = 3;
 
 // Layout knobs, in points (72 to the inch).
 const SPACING = 30; // between consecutive years along the ring
@@ -56,6 +58,14 @@ interface Work {
   year: number;
   label: string;
   citedBy: number;
+  title?: string;
+  /** The work's Publication thought, from its meta file: the dot links to it. */
+  thoughtId?: string;
+}
+
+export interface ChartOptions {
+  /** The brain the works' thoughts are in: with it, each dot is a brain:// link that opens its thought. */
+  brainId?: string;
 }
 
 /** The library as the chart sees it: works, and citations between them (citing → cited). */
@@ -82,7 +92,14 @@ export async function chartGraph(libraryDir: string): Promise<{ works: Map<strin
     const n = citedBy.get(m.key) ?? 0;
     const who = firstAuthorLabel(m.authors);
     const label = [who, m.year, m.title ?? '', `[${m.key}]`, `cited by ${n}`].filter((x) => x !== undefined && x !== '').join(' ');
-    works.set(m.key, { key: m.key, year: m.year ?? 0, label, citedBy: n });
+    works.set(m.key, {
+      key: m.key,
+      year: m.year ?? 0,
+      label,
+      citedBy: n,
+      ...(m.title ? { title: m.title } : {}),
+      ...(m.brain?.thoughtId ? { thoughtId: m.brain.thoughtId } : {}),
+    });
   }
   return { works, edges: [...edges.values()].sort((a, b) => (a[0] + a[1] < b[0] + b[1] ? -1 : 1)) };
 }
@@ -218,7 +235,7 @@ const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 const f1 = (n: number) => n.toFixed(1);
 
 /** The chart as a Graphviz file with every position given, and what it shows. */
-export async function chartDot(libraryDir: string): Promise<{ dot: string; stats: ChartStats; linked: string[] }> {
+export async function chartDot(libraryDir: string, opts: ChartOptions = {}): Promise<{ dot: string; stats: ChartStats; linked: string[] }> {
   const { works, edges } = await chartGraph(libraryDir);
   const linkedKeys = new Set(edges.flat());
   const byYear = (a: Work, b: Work) => a.year - b.year || (a.key < b.key ? -1 : 1);
@@ -236,6 +253,15 @@ export async function chartDot(libraryDir: string): Promise<{ dot: string; stats
   const minx = xs.length ? Math.min(...xs) : 0;
   const miny = ys.length ? Math.min(...ys) : 0;
 
+  /** A dot's link to its thought in TheBrain, when the brain and the thought are known. */
+  const href = (w: Work) => {
+    if (!opts.brainId || !w.thoughtId) return '';
+    try {
+      return `, href=${q(thoughtLink(opts.brainId, w.thoughtId, w.title))}`;
+    } catch {
+      return ''; // not a GUID: no link
+    }
+  };
   const L: string[] = [
     'digraph citations {',
     '  graph [bgcolor="white", splines=true, outputorder=edgesfirst, forcelabels=true];',
@@ -254,7 +280,7 @@ export async function chartDot(libraryDir: string): Promise<{ dot: string; stats
   for (const p of papers) {
     const d = diameter(p.citedBy, top);
     const [x, y] = pos.get(p.key)!;
-    L.push(`  ${q(p.key)} [id=${q(`n-${p.key}`)}, tooltip=${q(xml(p.label))}, width=${d}, height=${d}, pos="${f1(x)},${f1(y)}!"];`);
+    L.push(`  ${q(p.key)} [id=${q(`n-${p.key}`)}, tooltip=${q(xml(p.label))}${href(p)}, width=${d}, height=${d}, pos="${f1(x)},${f1(y)}!"];`);
   }
   // Year points after the works, so their labels are drawn on top.
   for (const y of years) {
@@ -270,7 +296,7 @@ export async function chartDot(libraryDir: string): Promise<{ dot: string; stats
     );
     isolated.forEach((w, i) => {
       const d = diameter(0, top);
-      L.push(`  ${q(w.key)} [tooltip=${q(xml(w.label))}, width=${d}, height=${d}, style="", pos="${f1(minx + 10 + i * 16)},${f1(row)}!"];`);
+      L.push(`  ${q(w.key)} [tooltip=${q(xml(w.label))}${href(w)}, width=${d}, height=${d}, style="", pos="${f1(minx + 10 + i * 16)},${f1(row)}!"];`);
     });
   }
   const newer: ChartStats['newer'] = [];
@@ -351,8 +377,8 @@ export function graphvizVersion(): Promise<string | null> {
 }
 
 /** Draws the chart now: an SVG (with hover), a PDF or a PNG. */
-export async function renderChart(libraryDir: string, format: ChartFormat = 'svg'): Promise<{ data: Buffer; stats: ChartStats }> {
-  const { dot, stats, linked } = await chartDot(libraryDir);
+export async function renderChart(libraryDir: string, format: ChartFormat = 'svg', opts: ChartOptions = {}): Promise<{ data: Buffer; stats: ChartStats }> {
+  const { dot, stats, linked } = await chartDot(libraryDir, opts);
   const args = ['-n2', `-T${format}`, ...(format === 'png' ? ['-Gdpi=110'] : [])];
   const out = await runGraphviz('neato', args, dot);
   const data = format === 'svg' ? Buffer.from(withHoverReveal(out.toString('utf8'), linked)) : out;
@@ -366,9 +392,9 @@ interface ChartStamp {
   stats: ChartStats;
 }
 
-/** A fingerprint of everything the chart is drawn from: every meta file, and the chart's version. */
-async function librarySignature(libraryDir: string): Promise<string> {
-  const h = createHash('sha256').update(`chart v${CHART_VERSION}\n`);
+/** A fingerprint of everything the chart is drawn from: every meta file, the brain, and the chart's version. */
+async function librarySignature(libraryDir: string, brainId = ''): Promise<string> {
+  const h = createHash('sha256').update(`chart v${CHART_VERSION}\nbrain ${brainId}\n`);
   const paths = libraryPaths(libraryDir);
   for (const key of await listMetaKeys(libraryDir)) h.update(`${key}\n`).update(await readFile(paths.meta(key)));
   return h.digest('hex');
@@ -387,17 +413,17 @@ export interface CitationChart {
  * The citation chart as an SVG, kept in data/chart/citations.svg. It's drawn again only when a meta
  * file has changed since (or `refresh`), so `pubkb serve` can answer from it.
  */
-export async function citationChart(libraryDir: string, opts: { refresh?: boolean; now?: () => Date } = {}): Promise<CitationChart> {
+export async function citationChart(libraryDir: string, opts: ChartOptions & { refresh?: boolean; now?: () => Date } = {}): Promise<CitationChart> {
   const paths = libraryPaths(libraryDir);
   const file = paths.chart('citations.svg');
   const stampFile = paths.chart('citations.json');
-  const signature = await librarySignature(libraryDir);
+  const signature = await librarySignature(libraryDir, opts.brainId);
   const stamp = await readJsonIfExists<ChartStamp>(stampFile);
   if (!opts.refresh && stamp?.signature === signature && stamp.version === CHART_VERSION) {
     const svg = await readFile(file).catch(() => undefined);
     if (svg) return { svg, file, stats: stamp.stats, drawn: false, renderedAt: stamp.renderedAt };
   }
-  const { data, stats } = await renderChart(libraryDir, 'svg');
+  const { data, stats } = await renderChart(libraryDir, 'svg', opts);
   const renderedAt = (opts.now ?? (() => new Date()))().toISOString();
   await writeFileAtomic(file, data, { mkdirs: true });
   await writeJsonAtomic(stampFile, { version: CHART_VERSION, signature, renderedAt, stats } satisfies ChartStamp, { mkdirs: true });
@@ -432,6 +458,7 @@ export function chartPage(svg: string): string {
 <style>
 html, body { margin: 0; background: #fff; }
 svg { display: block; width: 100%; height: auto; max-height: 100vh; }
+g.node a { cursor: pointer; }
 </style>
 <script src="${CHART_SCRIPT_PATH}" defer></script>
 </head><body>

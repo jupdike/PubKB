@@ -314,21 +314,28 @@ export class PubkbTools {
     return this.#metered(async () => {
       let chart;
       try {
-        chart = await citationChart(this.#ctx.config.libraryDir, { refresh: a.refresh });
+        chart = await citationChart(this.#ctx.config.libraryDir, { refresh: a.refresh, brainId: this.#ctx.config.brainId });
       } catch (err) {
         if (err instanceof GraphvizError) throw new ToolError(err.message);
         throw err;
       }
       const base = localBaseUrl(this.#ctx.config);
       const url = base + CHART_PAGE_PATH;
-      let attachment: { thoughtId: string; result: 'added' | 'present' | 'elsewhere' } | { error: string } | undefined;
+      let attachment: { thoughtId: string; result: 'added' | 'present' | 'elsewhere' | 'moved' } | { error: string } | undefined;
       if (a.attach !== false) {
         const w = this.#writerOrReason();
         if (typeof w === 'string') attachment = { error: w };
         else {
           try {
             const type = (await w.typeIds()).Publication;
-            attachment = { thoughtId: type, result: await w.client.addUrl(w.brainId, type, url, CHART_ATTACHMENT) };
+            // An attachment of the bare SVG (as pubkb_chart first attached it) is moved to the page, in place.
+            const same = (x: string | null | undefined, u: string) => Boolean(x) && x!.replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase() === u.replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase();
+            const urls = ((await w.client.getGraph(w.brainId, type)).attachments ?? []).filter((x) => x.type === 3);
+            const old = urls.find((x) => same(x.location, base + CHART_PATH));
+            if (old && !urls.some((x) => same(x.location, url))) {
+              await w.client.setUrl(w.brainId, old.id, url);
+              attachment = { thoughtId: type, result: 'moved' };
+            } else attachment = { thoughtId: type, result: await w.client.addUrl(w.brainId, type, url, CHART_ATTACHMENT) };
           } catch (err) {
             attachment = { error: (err as Error).message };
           }

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { chartDot, chartGraph, chartPage, citationChart, graphvizVersion, transitiveReduction, withHoverReveal } from '../src/core/chart.ts';
 import { ensureLibraryDirs } from '../src/core/library.ts';
 import { readMeta, type WorkMeta, writeMeta } from '../src/core/meta.ts';
+import { thoughtLink } from '../src/core/urls.ts';
 
 const noGraphviz = (await graphvizVersion()) ? false : 'Graphviz is not installed';
 
@@ -21,6 +22,15 @@ test('transitiveReduction: drops a citation a longer path implies, keeps the res
   assert.deepEqual([...kept].sort(), ['B A', 'C B', 'D A']);
   // Two works citing each other: neither citation is implied by the other.
   assert.deepEqual([...transitiveReduction([['X', 'Y'], ['Y', 'X']])].sort(), ['X Y', 'Y X']);
+});
+
+test('thoughtLink: the brain:// link TheBrain itself writes for a thought', () => {
+  // As TheBrain's own tools give it for this thought.
+  assert.equal(
+    thoughtLink('267c47a6-f4dc-4daa-8632-51d0a8156514', '124d0717-e998-4d46-818f-78b655a8742d', 'Distilling abstract machines'),
+    'brain://api.thebrain.com/pkd8Jtz0qk2GMlHQqBVlFA/FwdNEpjpRk2Bj3i2Vah0LQ/DistillingAbstractMachines',
+  );
+  assert.throws(() => thoughtLink('not-a-guid', '124d0717-e998-4d46-818f-78b655a8742d'), /Not a GUID/);
 });
 
 async function library(): Promise<{ lib: string; cleanup: () => Promise<void> }> {
@@ -56,6 +66,13 @@ test('chartGraph: citations between library works (aliases too), and labels with
     assert.match(dot, /"W3" -> "W2";/);
     assert.match(dot, /"W4" \[tooltip=.*style=""/, 'an isolated work: hollow, in the row below');
     assert.equal((await chartDot(t.lib)).dot, dot, 'the same library always gives the same chart');
+    assert.doesNotMatch(dot, /href=/, 'no brain given: no links');
+
+    // With the brain, a work with a thought links to it; one without (W4 here) doesn't.
+    await writeMeta(t.lib, { ...(await readMeta(t.lib, 'W1')), brain: { thoughtId: '124d0717-e998-4d46-818f-78b655a8742d' } });
+    const linkedDot = (await chartDot(t.lib, { brainId: '267c47a6-f4dc-4daa-8632-51d0a8156514' })).dot;
+    assert.match(linkedDot, /"W1" \[id="n-W1", tooltip="[^"]*", href="brain:\/\/api\.thebrain\.com\/pkd8Jtz0qk2GMlHQqBVlFA\/FwdNEpjpRk2Bj3i2Vah0LQ\/WorkW1"/);
+    assert.equal(linkedDot.match(/href=/g)!.length, 1);
   } finally {
     await t.cleanup();
   }

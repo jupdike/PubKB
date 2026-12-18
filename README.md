@@ -236,7 +236,7 @@ sized by how many works in the library cite it, with an arrow from each citing
 work to each work it cites. The thick arrows are the skeleton: a citation is
 left out of it when a longer chain of citations already connects the two
 works. In the SVG, hover a dot for its first author, year and title, and its
-other citations, dashed. `pubkb serve` serves it as a page at
+other citations, dashed; click it to open its thought in TheBrain. `pubkb serve` serves it as a page at
 `http://localhost:<port>/chart` (and the bare SVG at `/chart/citations.svg`),
 drawn again whenever the library changes; the MCP tool `pubkb_chart` attaches
 the page's URL to the Publication type thought, so TheBrain shows it in the

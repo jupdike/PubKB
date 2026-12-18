@@ -773,8 +773,8 @@ async function chartCommand(args: string[]): Promise<number> {
   const config = loadConfig();
   let chart: CitationChart;
   try {
-    chart = await citationChart(config.libraryDir, { refresh: args.includes('--refresh') });
-    if (out && format) await writeFile(out, format === 'svg' ? chart.svg : (await renderChart(config.libraryDir, format)).data);
+    chart = await citationChart(config.libraryDir, { refresh: args.includes('--refresh'), brainId: config.brainId });
+    if (out && format) await writeFile(out, format === 'svg' ? chart.svg : (await renderChart(config.libraryDir, format, { brainId: config.brainId })).data);
   } catch (err) {
     console.error((err as Error).message);
     return 1;

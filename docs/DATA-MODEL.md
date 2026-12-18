@@ -530,17 +530,25 @@ page) and `/chart/citations.svg` draw the library's citations as an SVG:
 - **Hover.** A dot's tooltip is its first author's surname, with "et al." when
   there are more (see "Surnames"), then the year, title, key and how many
   library works cite it.
+- **Click.** A dot is a link to its Publication thought (`brain.thoughtId` in
+  the meta file), as a `brain://` link: `brain://api.thebrain.com/<brain>/<thought>/<Name>`,
+  where `<brain>` and `<thought>` are the GUIDs' 16 bytes in .NET's order (the
+  first three groups little-endian), in base64url, and `<Name>` is the title in
+  CamelCase, as TheBrain writes them. In TheBrain's content pane a click opens
+  the thought; in a browser, the app.
 
 Graphviz's `neato` draws it, with every position given (`neato -n2`); pubkb
 computes the layout. The SVG is kept in `data/chart/citations.svg`, with
-`citations.json` holding a SHA-256 of every meta file (and the chart's version)
-it was drawn from, so it's drawn again only when the library changes. `pubkb
+`citations.json` holding a SHA-256 of every meta file (and the brain ID and the
+chart's version) it was drawn from, so it's drawn again only when the library changes. `pubkb
 chart --out <file>` also writes it elsewhere, as SVG, PDF or PNG.
 
 `pubkb_chart` attaches the page's local URL (`/chart`) to the Publication type
 thought, once, as `Citation chart`. That URL always serves the current chart,
 so nothing in the brain is ever replaced. The page runs only its own script
-(`script-src 'self'`).
+(`script-src 'self'`). A `Citation chart` attachment that still points at the
+bare SVG (as the first version attached it) is moved to the page in place,
+with the local API's attachment `PATCH` of `/location`.
 
 ## Brain schema
 

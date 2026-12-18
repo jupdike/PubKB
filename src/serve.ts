@@ -19,6 +19,8 @@ const ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export interface HandlerOptions {
   libraryDir: string;
+  /** The brain: with it, the chart's dots open their thoughts in TheBrain. */
+  brainId?: string;
   log?: (line: string) => void;
 }
 
@@ -33,7 +35,7 @@ const FILE_TYPES: Record<WorkFile, { type: string; path: (paths: ReturnType<type
 
 const WORK_ROUTE = /^\/w\/([^/]+)(?:\/([a-z]+))?\/?$/;
 
-export function createHandler({ libraryDir, log }: HandlerOptions): Handler {
+export function createHandler({ libraryDir, brainId, log }: HandlerOptions): Handler {
   const paths = libraryPaths(libraryDir);
   const index = new AliasIndex(libraryDir);
 
@@ -53,7 +55,7 @@ export function createHandler({ libraryDir, log }: HandlerOptions): Handler {
     if (pathname === CHART_PATH || pathname === CHART_PAGE_PATH || pathname === `${CHART_PAGE_PATH}/`) {
       let chart;
       try {
-        chart = await citationChart(libraryDir);
+        chart = await citationChart(libraryDir, { brainId });
       } catch (err) {
         if (!(err instanceof GraphvizError)) throw err;
         return sendHtml(res, 500, page('No chart', `<p>The chart couldn't be drawn: ${esc(err.message)}</p>`));
@@ -276,8 +278,11 @@ export interface RunningServer {
  * works whichever address it resolves to. A machine without IPv6 gets only
  * 127.0.0.1.
  */
-export async function startServer(config: Pick<Config, 'port' | 'libraryDir'>, opts: { log?: (line: string) => void } = {}): Promise<RunningServer> {
-  const handler = createHandler({ libraryDir: config.libraryDir, log: opts.log });
+export async function startServer(
+  config: Pick<Config, 'port' | 'libraryDir'> & Partial<Pick<Config, 'brainId'>>,
+  opts: { log?: (line: string) => void } = {},
+): Promise<RunningServer> {
+  const handler = createHandler({ libraryDir: config.libraryDir, brainId: config.brainId, log: opts.log });
   const servers: Server[] = [];
   const addresses: string[] = [];
   const closeAll = () =>

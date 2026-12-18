@@ -236,6 +236,20 @@ export class FakeBrain {
         const loc = norm(url.searchParams.get('location')!);
         return json(200, this.attachments.filter((x) => x.type === 3 && x.location && norm(x.location) === loc));
       }
+      if (method === 'PATCH' && !b) {
+        // As the app does: only `replace` on /name or /location (a URL attachment's address).
+        const att = this.attachments.find((x) => x.id === a);
+        if (!att) return notFound;
+        for (const op of JSON.parse(String(init!.body)) as { op: string; path: string; value: string }[]) {
+          if (op.op !== 'replace' || !['/name', '/location'].includes(op.path)) return json(400, 'fake brain: only replace on /name or /location');
+          if (op.path === '/location') {
+            const taken = this.attachments.find((x) => x !== att && x.sourceId === att.sourceId && x.location && norm(x.location) === norm(op.value));
+            if (taken) return json(409, { error: 'UrlAlreadyAttached', attachmentId: taken.id });
+            att.location = op.value;
+          } else att.name = op.value;
+        }
+        return json(200, att);
+      }
       if (!this.thoughts.has(a!)) return notFound;
       if (b === 'url') {
         const location = url.searchParams.get('url')!;

@@ -248,6 +248,11 @@ export class TheBrainClient {
     }
   }
 
+  /** Changes a URL attachment's address, in place. */
+  async setUrl(brainId: string, attachmentId: string, url: string): Promise<void> {
+    await this.#send('PATCH', `v2/attachments/${enc(brainId)}/${enc(attachmentId)}`, [{ op: 'replace', path: '/location', value: url }], PATCH_TYPE);
+  }
+
   async addFile(brainId: string, thoughtId: string, fileName: string, content: string, type = 'text/markdown'): Promise<void> {
     const form = new FormData();
     form.append('file', new Blob([content], { type }), fileName);
