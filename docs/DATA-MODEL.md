@@ -451,6 +451,9 @@ gets a `surname`, with `surnameFrom` saying where it came from:
 
 - `orcid`: the `family-name` of the author's ORCID record, from ORCID's public
   API (`https://pub.orcid.org/v3.0/<orcid>/personal-details`, no key needed).
+  When the display name contains it (letter case and accents aside), it's
+  spelled as the name spells it: some records are typed in lower case
+  ("asperti") or without accents ("Simon" for Janoš Šimon).
 - `guess`: no ORCID, or its record keeps the name private. The guess is the
   last word of `name`, or from its first particle on ("van Emde Boas", "Dal
   Lago"), with a "Jr." or "III" set aside. "Family, Given" gives what's before

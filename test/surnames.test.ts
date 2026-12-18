@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { BrainWriter, pubkbBlockOf } from '../src/core/brain.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
 import { readMeta, type WorkMeta, writeMeta } from '../src/core/meta.ts';
-import { firstAuthorLabel, guessSurname, librarySurnames, OrcidClient, withSurnames } from '../src/core/surnames.ts';
+import { firstAuthorLabel, guessSurname, librarySurnames, OrcidClient, spelledAsName, withSurnames } from '../src/core/surnames.ts';
 import { FakeBrain } from './fake-brain.ts';
 import { BRAIN_ID, fakeFetch, json, refused } from './helpers.ts';
 
@@ -45,6 +45,15 @@ test('guessSurname: the last word, or from a particle on; a suffix set aside', (
   assert.equal(guessSurname('  '), undefined);
   // A guess can't know a two-word family name without a particle: that's what ORCID is for.
   assert.equal(guessSurname('Simon Peyton Jones'), 'Jones');
+});
+
+test("spelledAsName: ORCID's family name in the display name's spelling, when the name has it", () => {
+  assert.equal(spelledAsName('asperti', 'Andrea Asperti'), 'Asperti');
+  assert.equal(spelledAsName('Simon', 'Janoš Šimon'), 'Šimon');
+  assert.equal(spelledAsName('peyton jones', 'Simon Peyton Jones'), 'Peyton Jones');
+  assert.equal(spelledAsName('Magliocca', 'Magliocca, Francesco'), 'Magliocca');
+  // Not in the name (a married name, say): ORCID's, as given.
+  assert.equal(spelledAsName('Smith', 'Jane Doe'), 'Smith');
 });
 
 test('OrcidClient: reads the family name, caches every answer, and caches no failure', async () => {

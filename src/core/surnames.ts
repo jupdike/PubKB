@@ -42,6 +42,23 @@ export function guessSurname(name: string): string | undefined {
   return particle > 0 ? words.slice(particle).join(' ') : words[words.length - 1];
 }
 
+/**
+ * ORCID's family name, spelled as the display name spells it when the name contains it, letter case and
+ * accents aside: some records are typed in lower case ("asperti") or without accents ("Simon" for
+ * Janoš Šimon). ORCID still decides where the surname starts and ends.
+ */
+export function spelledAsName(family: string, name: string): string {
+  const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const want = family.trim().split(/\s+/).map(fold).join(' ');
+  const words = name.trim().split(/[\s,]+/).filter(Boolean);
+  const n = want.split(' ').length;
+  for (let i = 0; i + n <= words.length; i++) {
+    const run = words.slice(i, i + n);
+    if (run.map(fold).join(' ') === want) return run.join(' ');
+  }
+  return family.trim();
+}
+
 /** A cached ORCID answer: the public name, or the HTTP status when there was no record to read. */
 interface CachedName {
   request: string;
@@ -150,7 +167,7 @@ export async function withSurnames(authors: Author[] | undefined, orcid: OrcidCl
       try {
         const n = await orcid.name(a.orcid);
         asked = true;
-        if (n.family) [surname, from] = [n.family, 'orcid'];
+        if (n.family) [surname, from] = [spelledAsName(n.family, a.name), 'orcid'];
       } catch (err) {
         warnings.push(`${a.name}: couldn't ask ORCID for ${a.orcid} (${(err as Error).message})`);
       }
