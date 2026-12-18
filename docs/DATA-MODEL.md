@@ -71,6 +71,7 @@ library/
     ├── abstract/<key>.md
     ├── meta/<key>.json  source of truth for this work (below)
     ├── brain.json       IDs of the types, tags and link types pubkb uses in the brain (see "Writing the brain")
+    ├── chart/           citations.svg, the citation chart, and citations.json, what it was drawn from (see "The citation chart")
     └── cache/
         ├── openalex/    raw OpenAlex responses (below)
         ├── arxiv/       raw arXiv API responses (below)
@@ -489,6 +490,7 @@ The base is `http://localhost:<port>`, where `<port>` comes from
 | `/w/<key>/text` | The extracted text (`text/plain`) |
 | `/w/<key>/meta` | The meta JSON |
 | `/` | A list of every work in the library, by year |
+| `/chart/citations.svg` | The citation chart (below), drawn again whenever a meta file has changed |
 | `/health` | `{"service": "pubkb"}`, so `pubkb doctor` can tell pubkb from anything else on the port |
 
 An alias key returns a 301 redirect to the same route under the canonical key.
@@ -499,6 +501,42 @@ The server listens on `127.0.0.1` and `::1` only, so `localhost` works whichever
 address it resolves to. It refuses (403) any request whose `Host` isn't
 `localhost`, `127.0.0.1` or `[::1]`, so a web page can't read the library by
 pointing its own domain at your machine (DNS rebinding).
+
+## The citation chart
+
+`pubkb chart`, the MCP tool `pubkb_chart`, and `pubkb serve` at
+`/chart/citations.svg` draw the library's citations as an SVG:
+
+- **Dots.** One per work. A dot's diameter grows with the square of its share
+  of the most-cited work's citations (counting citations from library works
+  only), so a handful of hubs stand out and the rest stay small. Works with no
+  citations to or from the others are hollow, in a row of their own below.
+- **The ring.** Each year with a linked work has a fixed point on an open
+  ring, clockwise from the top, oldest first, at equal distances: empty years
+  take no room. A work is pulled toward its year's point by a spring, and
+  toward the works it cites and is cited by, divided by the square root of its
+  number of citations so a hub isn't dragged off its year. Works near each
+  other push apart. The layout is seeded, so the same library always gives the
+  same chart.
+- **Arrows.** From the citing work to the cited one. The thick ones are the
+  skeleton, the transitive reduction: A → C is left out of it when A reaches C
+  through other citations. The rest are dashed. In the SVG they're hidden until
+  the pointer is on one of their two dots (CSS `:has`, no script; it works where
+  the SVG is opened directly, not in an `<img>`). The PDF and PNG show them
+  all. A citation of a newer work is red.
+- **Hover.** A dot's tooltip is its first author's surname, with "et al." when
+  there are more (see "Surnames"), then the year, title, key and how many
+  library works cite it.
+
+Graphviz's `neato` draws it, with every position given (`neato -n2`); pubkb
+computes the layout. The SVG is kept in `data/chart/citations.svg`, with
+`citations.json` holding a SHA-256 of every meta file (and the chart's version)
+it was drawn from, so it's drawn again only when the library changes. `pubkb
+chart --out <file>` also writes it elsewhere, as SVG, PDF or PNG.
+
+`pubkb_chart` attaches the chart's local URL to the Publication type thought,
+once, as `Citation chart`. That URL always serves the current chart, so nothing
+in the brain is ever replaced.
 
 ## Brain schema
 

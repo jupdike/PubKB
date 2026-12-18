@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { type Config, ConfigError, loadConfig, type LoadOptions, localBaseUrl } from './core/config.ts';
 import { type FetchFn, HttpError, isUnreachable, unreachableReason } from './core/http.ts';
+import { graphvizVersion } from './core/chart.ts';
 import { ensureLibraryDirs } from './core/library.ts';
 import { listMetaKeys, readMeta } from './core/meta.ts';
 import { getRateLimit } from './core/openalex.ts';
@@ -60,6 +61,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<Check[]> {
   const results = await Promise.all([
     checkLibrary(config),
     checkPdftotext(config),
+    checkGraphviz(),
     checkPort(config, fetchFn),
     checkOpenAlex(config, fetchFn),
     checkTheBrain(config, fetchFn),
@@ -144,6 +146,14 @@ export async function checkSurnames(libraryDir: string): Promise<Check[]> {
   if (!total) return [];
   if (missing) return [warn('Surnames', `${missing} of ${total} authors (in ${works.size} works) have none. Run pubkb surnames`)];
   return [ok('Surnames', `every author has one: ${total - guessed} from ORCID, ${guessed} guessed from the name`)];
+}
+
+/** Graphviz draws the citation chart (pubkb chart, /chart/citations.svg); nothing else needs it. */
+export async function checkGraphviz(): Promise<Check[]> {
+  const version = await graphvizVersion();
+  return version
+    ? [ok('Graphviz', `${version} (for the citation chart)`)]
+    : [warn('Graphviz', 'not found; only the citation chart needs it. Install it: `brew install graphviz` (macOS) or `sudo apt install graphviz`')];
 }
 
 export async function checkPdftotext(config: Config | undefined): Promise<Check[]> {

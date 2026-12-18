@@ -4,6 +4,7 @@ import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { graphvizVersion } from '../src/core/chart.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
 import { writeMeta } from '../src/core/meta.ts';
 import { makePdf } from '../src/core/synthetic-pdf.ts';
@@ -181,4 +182,17 @@ test('startServer listens on the loopback addresses and reports a taken port', a
   } finally {
     await running.close();
   }
+});
+
+test('the citation chart: an SVG, drawn once and then served from data/chart/, titles escaped', { skip: (await graphvizVersion()) ? false : 'Graphviz is not installed' }, async () => {
+  const r = await get('/chart/citations.svg');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
+  assert.match(r.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+  const svg = await r.text();
+  assert.match(svg, /<svg/);
+  assert.match(svg, /First et al\. 2003 On &lt;script&gt;alert\(1\)&lt;\/script&gt; Synthetic Results \[W100\] cited by 0/);
+  assert.doesNotMatch(svg, /<script/);
+  assert.equal(await (await get('/chart/citations.svg')).text(), svg, 'the same chart, from the cache');
+  assert.equal((await get('/chart/citations.svg', { method: 'HEAD' })).status, 200);
 });

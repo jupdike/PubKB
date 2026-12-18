@@ -15,6 +15,7 @@ export const LIBRARY_DIRS = [
   'data/cache/openalex',
   'data/cache/arxiv',
   'data/cache/orcid',
+  'data/chart',
 ] as const;
 
 export function libraryPaths(root: string) {
@@ -31,6 +32,7 @@ export function libraryPaths(root: string) {
     openalexCache: at('data', 'cache', 'openalex'),
     arxivCache: at('data', 'cache', 'arxiv'),
     orcidCache: at('data', 'cache', 'orcid'),
+    chart: (file: string) => at('data', 'chart', file),
   };
 }
 

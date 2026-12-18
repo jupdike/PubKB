@@ -8,6 +8,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { CHART_PATH, citationChart, GraphvizError } from './core/chart.ts';
 import { type Config, localBaseUrl } from './core/config.ts';
 import { libraryPaths } from './core/library.ts';
 import { AliasIndex, listMetaKeys, readMeta, type WorkMeta } from './core/meta.ts';
@@ -48,6 +49,18 @@ export function createHandler({ libraryDir, log }: HandlerOptions): Handler {
     const pathname = (req.url ?? '/').split('?')[0] ?? '/';
     if (pathname === '/') return sendHtml(res, 200, await indexPage(libraryDir));
     if (pathname === '/health') return sendJson(res, 200, { service: 'pubkb' });
+    if (pathname === CHART_PATH) {
+      let chart;
+      try {
+        chart = await citationChart(libraryDir);
+      } catch (err) {
+        if (!(err instanceof GraphvizError)) throw err;
+        return sendHtml(res, 500, page('No chart', `<p>The chart couldn't be drawn: ${esc(err.message)}</p>`));
+      }
+      // Graphviz escapes the titles; the SVG has no scripts, only the hover styles.
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+      return send(res, 200, 'image/svg+xml; charset=utf-8', chart.svg.toString('utf8'));
+    }
 
     const match = WORK_ROUTE.exec(pathname);
     let key: string;

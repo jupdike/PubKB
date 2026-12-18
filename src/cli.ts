@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The `pubkb` command. Every subcommand shares src/core/.
 
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ArxivClient } from './core/arxiv.ts';
 import { librarySurnames, type LibrarySurnamesResult, OrcidClient } from './core/surnames.ts';
@@ -10,7 +10,8 @@ import { markGarbled, type MarkGarbledResult } from './core/garbled.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { type AuthorCandidatesResult, authorCandidates } from './core/author-candidates.ts';
 import { BrainWriter, type MergePersonsResult, type SyncResult } from './core/brain.ts';
-import { type Config, ConfigError, loadConfig } from './core/config.ts';
+import { CHART_PATH, type ChartFormat, type CitationChart, citationChart, renderChart } from './core/chart.ts';
+import { type Config, ConfigError, loadConfig, localBaseUrl } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { type BrainOutcome, ingest, type IngestResult, type NewWork } from './core/ingest.ts';
 import { ensureLibraryDirs, libraryPaths } from './core/library.ts';
@@ -91,6 +92,13 @@ Commands:
                     whose record shows one, else a guess from the name,
                     marked as a guess. Then write each surname into the
                     Person thought's block. Safe to repeat.
+  chart [--out <file.svg|.pdf|.png>] [--refresh] [--json]
+                    Draw the citation chart: the library's works on a ring of
+                    years, with their citations. Alone: draws it again if the
+                    library changed, into data/chart/citations.svg, which
+                    pubkb serve serves at /chart/citations.svg. --out: also
+                    write it there, as SVG (with hover), PDF or PNG.
+                    Needs Graphviz.
   sync [key...] [--json]
                     Write works from the library to the brain (default:
                     all of them). Safe to repeat: unchanged works write nothing.
@@ -139,6 +147,8 @@ async function main(argv: string[]): Promise<number> {
       return syncCommand(args);
     case 'surnames':
       return surnamesCommand(args);
+    case 'chart':
+      return chartCommand(args);
     case 'links':
       return linksCommand(args);
     case 'mcp': {
@@ -743,6 +753,42 @@ async function syncCommand(args: string[]): Promise<number> {
     console.log(`\nTheBrain: ${writer.client.usage.reads} reads, ${writer.client.usage.writes} writes.`);
   }
   return results.some((r) => 'error' in r) ? 1 : 0;
+}
+
+async function chartCommand(args: string[]): Promise<number> {
+  let out: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--out' && args[i + 1]) out = args[++i];
+    else if (a !== '--json' && a !== '--refresh') {
+      console.error(`Unknown option: ${a}\n\n${USAGE}`);
+      return 2;
+    }
+  }
+  const format = out ? (path.extname(out).slice(1).toLowerCase() as ChartFormat) : undefined;
+  if (format && !['svg', 'pdf', 'png'].includes(format)) {
+    console.error(`--out must end in .svg, .pdf or .png: ${out}`);
+    return 2;
+  }
+  const config = loadConfig();
+  let chart: CitationChart;
+  try {
+    chart = await citationChart(config.libraryDir, { refresh: args.includes('--refresh') });
+    if (out && format) await writeFile(out, format === 'svg' ? chart.svg : (await renderChart(config.libraryDir, format)).data);
+  } catch (err) {
+    console.error((err as Error).message);
+    return 1;
+  }
+  const url = localBaseUrl(config) + CHART_PATH;
+  if (args.includes('--json')) console.log(JSON.stringify({ url, file: chart.file, ...(out ? { out } : {}), drawn: chart.drawn, renderedAt: chart.renderedAt, stats: chart.stats }, null, 2));
+  else {
+    const s = chart.stats;
+    console.log(`${s.works} works (${s.isolated} with no citations to or from the others), ${s.citations} citations (${s.skeleton} in the skeleton), ${s.years} years.`);
+    for (const n of s.newer) console.log(`  ${n.citing} cites a newer work, ${n.cited} (drawn red)`);
+    console.log(`${chart.drawn ? 'Drawn' : 'Already current'}: ${chart.file}${out ? `\nWritten: ${out}` : ''}`);
+    console.log(`Served at ${url} while pubkb serve runs.`);
+  }
+  return 0;
 }
 
 async function surnamesCommand(args: string[]): Promise<number> {

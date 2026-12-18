@@ -14,6 +14,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ArxivClient } from '../src/core/arxiv.ts';
 import { BrainWriter, pubkbBlockOf } from '../src/core/brain.ts';
+import { graphvizVersion } from '../src/core/chart.ts';
 import { ensureLibraryDirs, libraryPaths } from '../src/core/library.ts';
 import { readMeta, type WorkMeta, writeMeta } from '../src/core/meta.ts';
 import { OpenAlexClient, type Work } from '../src/core/openalex.ts';
@@ -24,6 +25,7 @@ import { FakeBrain } from './fake-brain.ts';
 import { atomEntry, atomFeed, BRAIN_ID, fakeFetch, json, makeRepo } from './helpers.ts';
 
 const noPoppler = (await popplerVersion()) ? false : 'pdftotext is not installed';
+const noGraphviz = (await graphvizVersion()) ? false : 'Graphviz is not installed';
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 
 // ---- OpenAlex fixtures -----------------------------------------------------------
@@ -246,12 +248,12 @@ async function harness() {
 
 // ---- Tests ----------------------------------------------------------------------
 
-test('tools/list: the nineteen tools, read-only ones marked, schemas with required arguments', async () => {
+test('tools/list: the twenty tools, read-only ones marked, schemas with required arguments', async () => {
   const h = await harness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [
-      'pubkb_add', 'pubkb_add_authors', 'pubkb_author_candidates', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
+      'pubkb_add', 'pubkb_add_authors', 'pubkb_author_candidates', 'pubkb_chart', 'pubkb_cited_by', 'pubkb_expand_cited_by', 'pubkb_expand_references', 'pubkb_find', 'pubkb_frontier', 'pubkb_get',
       'pubkb_ingest', 'pubkb_link_same_work', 'pubkb_mark_garbled', 'pubkb_mark_reprint', 'pubkb_merge_persons', 'pubkb_read_abstract', 'pubkb_read_text', 'pubkb_references',
       'pubkb_set_abstract', 'pubkb_verify_person',
     ]);
@@ -274,6 +276,34 @@ test('tools/list: the nineteen tools, read-only ones marked, schemas with requir
     assert.match((await h.call('pubkb_expand_references', { work: 'W200', write: 'yes' })).error, /write must be true or false/);
     assert.match((await h.call('pubkb_expand_references', { work: 'W200', only: 'W500' })).error, /only must be a list of strings/);
     assert.match((await h.call('pubkb_expand_cited_by', { work: 'W200' })).error, /limit is required/);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('pubkb_chart: draws the chart, attaches its URL to the Publication type thought once, and redraws only after a change', { skip: noGraphviz }, async () => {
+  const h = await harness();
+  try {
+    const first = await h.call('pubkb_chart');
+    assert.equal(first.url, 'http://localhost:8780/chart/citations.svg');
+    assert.equal(first.drawn, true);
+    assert.deepEqual(
+      { works: first.stats.works, linked: first.stats.linked, citations: first.stats.citations, skeleton: first.stats.skeleton },
+      { works: 2, linked: 2, citations: 1, skeleton: 1 },
+    );
+    const type = h.brain.byName('Publication', 2)[0]!.id;
+    assert.deepEqual(first.attachment, { thoughtId: type, result: 'added' });
+    assert.deepEqual(h.brain.urlsOf(type), ['Citation chart http://localhost:8780/chart/citations.svg']);
+
+    const second = await h.call('pubkb_chart');
+    assert.equal(second.drawn, false, 'the library is unchanged');
+    assert.equal(second.attachment.result, 'present');
+    assert.equal(h.brain.urlsOf(type).length, 1);
+
+    await writeMeta(h.lib, { ...(await readMeta(h.lib, 'W100')), title: 'A Renamed Study' });
+    const third = await h.call('pubkb_chart', { attach: false });
+    assert.equal(third.drawn, true);
+    assert.equal(third.attachment, undefined);
   } finally {
     await h.cleanup();
   }
@@ -877,7 +907,7 @@ test('pubkb mcp over stdio: stdout carries only JSON-RPC; logs go to stderr', as
     assert.ok(lines.length >= 3, `stdout: ${stdout}\nstderr: ${stderr}`);
     for (const line of lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', line);
     const list = lines.map((l) => JSON.parse(l)).find((m) => m.id === 2);
-    assert.equal(list.result.tools.length, 19);
+    assert.equal(list.result.tools.length, 20);
     const found = JSON.parse(lines.map((l) => JSON.parse(l)).find((m) => m.id === 3).result.content[0].text);
     assert.deepEqual(found.matches, []);
     assert.match(stderr, /pubkb mcp: serving the library/);

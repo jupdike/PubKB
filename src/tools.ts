@@ -11,7 +11,8 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ArxivClient } from './core/arxiv.ts';
 import { BrainWriter, statusOf } from './core/brain.ts';
-import type { Config } from './core/config.ts';
+import { CHART_ATTACHMENT, CHART_PATH, citationChart, GraphvizError } from './core/chart.ts';
+import { type Config, localBaseUrl } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './core/ids.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
@@ -305,6 +306,47 @@ export class PubkbTools {
    * by how many of them cite each. Read-only, and it needs no stubs: a work counts whether or not the
    * brain has a thought for it.
    */
+  /**
+   * Draws the citation chart when the library has changed (or `refresh`), and attaches its URL in
+   * `pubkb serve` to the Publication type thought, once. The URL always serves the current chart.
+   */
+  async chart(a: { attach?: boolean; refresh?: boolean }) {
+    return this.#metered(async () => {
+      let chart;
+      try {
+        chart = await citationChart(this.#ctx.config.libraryDir, { refresh: a.refresh });
+      } catch (err) {
+        if (err instanceof GraphvizError) throw new ToolError(err.message);
+        throw err;
+      }
+      const url = localBaseUrl(this.#ctx.config) + CHART_PATH;
+      let attachment: { thoughtId: string; result: 'added' | 'present' | 'elsewhere' } | { error: string } | undefined;
+      if (a.attach !== false) {
+        const w = this.#writerOrReason();
+        if (typeof w === 'string') attachment = { error: w };
+        else {
+          try {
+            const type = (await w.typeIds()).Publication;
+            attachment = { thoughtId: type, result: await w.client.addUrl(w.brainId, type, url, CHART_ATTACHMENT) };
+          } catch (err) {
+            attachment = { error: (err as Error).message };
+          }
+        }
+      }
+      return {
+        url,
+        file: chart.file,
+        drawn: chart.drawn,
+        renderedAt: chart.renderedAt,
+        stats: chart.stats,
+        ...(attachment ? { attachment } : {}),
+        note:
+          'pubkb serve draws the chart again whenever a meta file changes, so the attachment never needs replacing. ' +
+          'Hover a dot for its first author, year, title, key and citation count, and its dashed citations.',
+      };
+    });
+  }
+
   async frontier(a: { n?: number; near?: string }) {
     return this.#metered(async () => {
       const n = a.n ?? FRONTIER_DEFAULT;

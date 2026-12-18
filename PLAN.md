@@ -272,6 +272,17 @@ Each phase ends with something that works on its own.
       the library and the Person blocks, and doctor counts what's missing.
       A surname never identifies a person (rule 7). See DATA-MODEL.md,
       "Surnames".
+- [x] **The citation chart: a ring of years, drawn by Graphviz.** Tried
+      first in a Python prototype: `dot` with a row per year (too tall: 34
+      rows), the transitive reduction (`tred`) with the other citations
+      dashed, then a force layout with fixed year anchors on a line, a ring, a
+      spiral, and Sierpiński arrowhead and dragon curves. The ring read best:
+      square, old works on one side, citations crossing as chords. Ported to
+      TypeScript (`src/core/chart.ts`), with `neato -n2` drawing it. Dashed
+      citations show on hover. On the Publication type thought it's a URL
+      attachment to `pubkb serve`, which draws it again when the library
+      changes, so nothing in the brain is replaced (rule 10). See
+      DATA-MODEL.md, "The citation chart".
 
 ## Open decisions
 

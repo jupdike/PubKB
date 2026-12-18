@@ -60,7 +60,7 @@ PubKB/
 ├── .env.example           template for secrets (.env is git-ignored)
 ├── library/               git-ignored except its README
 │   ├── ingest/            drop PDFs here
-│   └── data/              pdf/ text/ abstract/ meta/ cache/ (openalex/, arxiv/)
+│   └── data/              pdf/ text/ abstract/ meta/ chart/ cache/ (openalex/, arxiv/, orcid/)
 ├── src/
 │   ├── cli.ts             the `pubkb` command
 │   ├── doctor.ts          `pubkb doctor`
@@ -68,7 +68,7 @@ PubKB/
 │   ├── service.ts         `pubkb service` (launchd agent for `pubkb serve`, macOS)
 │   ├── mcp.ts             `pubkb mcp` (the MCP server over stdio)
 │   ├── tools.ts           the MCP tools, over core/
-│   └── core/              config, library, meta files, work references, URLs, Poppler, ingest, OpenAlex, arXiv and TheBrain clients
+│   └── core/              config, library, meta files, work references, URLs, Poppler, ingest, surnames, the chart, OpenAlex, arXiv, ORCID and TheBrain clients
 └── test/                  node:test suite (synthetic PDFs only)
 ```
 
@@ -94,6 +94,8 @@ local URLs from the config; it never hard-codes them.
   - Debian/Ubuntu: `sudo apt install poppler-utils`
   - Windows: use WSL.
 - **OpenAlex API key** (free): <https://openalex.org/settings/api>
+- **Graphviz**, optional, for the citation chart only: `brew install graphviz`
+  (macOS) or `sudo apt install graphviz`.
 
 ## Starting your own brain
 
@@ -192,6 +194,7 @@ pubkb sync W2741809807            # one work
 pubkb links --check               # count the links that have no link type yet
 pubkb links                       # give them their types
 pubkb merge-persons <keep> <other>  # one person as two Person thoughts (run, delete <other>, run again)
+pubkb surnames                    # authors' surnames from ORCID (else guessed), into meta files and Person blocks
 ```
 
 Each work becomes a Publication thought with its tags (status, version, year),
@@ -220,6 +223,24 @@ moves every ORCID and author ID and every work onto the one you keep, and names
 the others for you to delete in TheBrain (pubkb deletes no thought). Run it again
 once they're gone, and it finishes. See
 [docs/DATA-MODEL.md](docs/DATA-MODEL.md#merging-persons).
+
+## The citation chart
+
+```sh
+pubkb chart                       # draw it, if the library changed
+pubkb chart --out chart.pdf       # also as a PDF (or .svg, .png)
+```
+
+Every work is a dot on a ring of years, oldest at the top, going clockwise,
+sized by how many works in the library cite it, with an arrow from each citing
+work to each work it cites. The thick arrows are the skeleton: a citation is
+left out of it when a longer chain of citations already connects the two
+works. In the SVG, hover a dot for its first author, year and title, and its
+other citations, dashed. `pubkb serve` serves it at
+`http://localhost:<port>/chart/citations.svg`, drawn again whenever the library
+changes; the MCP tool `pubkb_chart` attaches that URL to the Publication type
+thought, so TheBrain shows it in the content pane. See
+[docs/DATA-MODEL.md](docs/DATA-MODEL.md#the-citation-chart).
 
 ## Running `pubkb serve` at login (macOS)
 
