@@ -498,7 +498,7 @@ export class BrainWriter {
       ].filter((u): u is { name: string; url: string } => Boolean(u));
       if (!personUrls.length) continue;
       const pid = await this.#entity(
-        { type: 'Person', name: a.name || a.openalex || a.orcid!, urls: personUrls, tags: a.orcid ? ['Verified'] : [], block: { orcid: a.orcid, openalex: a.openalex } },
+        { type: 'Person', name: a.name || a.openalex || a.orcid!, urls: personUrls, tags: a.orcid ? ['Verified'] : [], block: { orcid: a.orcid, openalex: a.openalex, surname: a.surname, surname_from: a.surnameFrom } },
         changes,
         warnings,
       );
@@ -793,6 +793,35 @@ export class BrainWriter {
     const block = entityBlock(entityFields({ orcid, openalex: undefined }, parseBlock(pubkbBlockOf(note) ?? ''), attachments, 'A'));
     if (await this.#writeBlock(id, block, note)) changes.push('note');
     return { ...base, result: changes.length ? 'verified' : 'exists', changes };
+  }
+
+  /**
+   * Writes an author's surname (`surname`, `surname_from`) into the pubkb block of their Person thought,
+   * found by ORCID or OpenAlex author ID, never by name. `none`: no thought carries either; `ambiguous`:
+   * several do, which is for the human to merge. The block's other lines stay as they are.
+   */
+  async setPersonSurname(author: { name: string; orcid?: string; openalex?: string; surname?: string; surnameFrom?: string }): Promise<{
+    result: 'updated' | 'unchanged' | 'none' | 'ambiguous';
+    thoughtId?: string;
+    ids?: string[];
+  }> {
+    const urls = [author.orcid && `https://orcid.org/${author.orcid}`, author.openalex && `https://openalex.org/${author.openalex}`].filter(
+      (u): u is string => Boolean(u),
+    );
+    if (!urls.length || !author.surname) return { result: 'none' };
+    const found = await this.#findOne(urls);
+    if (found.ambiguous) return { result: 'ambiguous', ids: found.ids };
+    if (!found.id) return { result: 'none' };
+    const graph = await this.#c.getGraph(this.#b, found.id);
+    const note = await this.#c.getNoteMarkdown(this.#b, found.id);
+    const fields = entityFields(
+      { orcid: undefined, openalex: undefined, surname: author.surname, surname_from: author.surnameFrom },
+      parseBlock(pubkbBlockOf(note) ?? ''),
+      graph.attachments,
+      'A',
+    );
+    const written = await this.#writeBlock(found.id, entityBlock(fields), note);
+    return { result: written ? 'updated' : 'unchanged', thoughtId: found.id };
   }
 
   // ---- Merging Person thoughts (pubkb merge-persons) --------------------------------

@@ -5,6 +5,7 @@
 // the work already has: nothing is removed or reordered.
 
 import { normalizeHal, normalizeOpenAlexId, normalizeOrcid } from './ids.ts';
+import { withSurnames } from './surnames.ts';
 import type { BrainOutcome, IngestContext } from './ingest.ts';
 import { AliasIndex, isWorkKey, listMetaKeys, readMeta, type WorkMeta, writeMeta } from './meta.ts';
 import { type OpenAlexClient, shortId } from './openalex.ts';
@@ -81,9 +82,11 @@ export async function addAuthors(ctx: IngestContext, workRef: string, refs: stri
 
   let result: AddAuthorsResult;
   if (added.length) {
-    const authors = [...existing, ...added];
+    // Surnames for the new authors only: the ones already listed keep theirs.
+    const named = (await withSurnames(added, ctx.orcid)).authors;
+    const authors = [...existing, ...named];
     await writeMeta(ctx.libraryDir, { ...meta, authors, authorsFrom: AUTHORS_FROM });
-    result = { result: 'added', key, ...(meta.title ? { title: meta.title } : {}), added, authors };
+    result = { result: 'added', key, ...(meta.title ? { title: meta.title } : {}), added: named, authors };
   } else {
     result = { result: 'unchanged', key, ...(meta.title ? { title: meta.title } : {}), authors: existing };
   }

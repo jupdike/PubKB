@@ -13,6 +13,7 @@ import { tempName } from './fsutil.ts';
 import { buildMeta, type BrainOutcome, type IngestContext, reprintFrom, reprintOriginal, sha256File, workArxivId } from './ingest.ts';
 import { libraryPaths } from './library.ts';
 import { AliasIndex, isWorkKey, readMeta, type WorkMeta, writeMeta } from './meta.ts';
+import { withSurnames } from './surnames.ts';
 import { shortId } from './openalex.ts';
 
 export type ReprintResult =
@@ -108,6 +109,9 @@ async function refile(ctx: IngestContext, workRef: string, originalRef: string):
     ...(meta.text?.garbled ? { textGarbled: meta.text.garbled } : {}),
     brain: meta.brain,
   });
+
+  // Surnames: the original's authors, named as ORCID names them (cached), else guessed.
+  if (next.authors?.length) next.authors = (await withSurnames(next.authors, ctx.orcid, meta.authors)).authors;
 
   // 1. The files, under the new key.
   await linkInto(paths.pdf(oldKey), paths.pdf(newKey));

@@ -12,6 +12,7 @@ import path from 'node:path';
 import { type Config, ConfigError, loadConfig, type LoadOptions, localBaseUrl } from './core/config.ts';
 import { type FetchFn, HttpError, isUnreachable, unreachableReason } from './core/http.ts';
 import { ensureLibraryDirs } from './core/library.ts';
+import { listMetaKeys, readMeta } from './core/meta.ts';
 import { getRateLimit } from './core/openalex.ts';
 import { extractText, popplerVersion } from './core/pdftotext.ts';
 import { makePdf } from './core/synthetic-pdf.ts';
@@ -121,7 +122,28 @@ export async function checkLibrary(config: Config): Promise<Check[]> {
   }
   if (!result.writable) return [fail('Library', `${where} isn't writable`)];
   const created = result.created.length ? `; created ${result.created.join(', ')}` : '';
-  return [ok('Library', `${where}${created}`)];
+  return [ok('Library', `${where}${created}`), ...(await checkSurnames(config.libraryDir))];
+}
+
+/** Authors with no surname yet (DATA-MODEL.md, "Surnames"): `pubkb surnames` fills them in. */
+export async function checkSurnames(libraryDir: string): Promise<Check[]> {
+  let total = 0;
+  let missing = 0;
+  let guessed = 0;
+  const works = new Set<string>();
+  for (const key of await listMetaKeys(libraryDir)) {
+    for (const a of (await readMeta(libraryDir, key)).authors ?? []) {
+      total++;
+      if (a.surnameFrom === 'guess') guessed++;
+      if (!a.surname) {
+        missing++;
+        works.add(key);
+      }
+    }
+  }
+  if (!total) return [];
+  if (missing) return [warn('Surnames', `${missing} of ${total} authors (in ${works.size} works) have none. Run pubkb surnames`)];
+  return [ok('Surnames', `every author has one: ${total - guessed} from ORCID, ${guessed} guessed from the name`)];
 }
 
 export async function checkPdftotext(config: Config | undefined): Promise<Check[]> {

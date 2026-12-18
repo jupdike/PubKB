@@ -8,6 +8,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { ArxivClient } from './core/arxiv.ts';
+import { OrcidClient } from './core/surnames.ts';
 import { BrainError } from './core/brain.ts';
 import { type Config, loadConfig } from './core/config.ts';
 import { isUnreachable } from './core/http.ts';
@@ -436,6 +437,7 @@ export async function contextFromConfig(config: Config): Promise<ToolContext> {
     config,
     openalex: openAlexClient(config, paths.openalexCache),
     arxiv: new ArxivClient({ cacheDir: paths.arxivCache }),
+    orcid: new OrcidClient({ cacheDir: paths.orcidCache }),
     thebrain: url && key ? new TheBrainClient(url, key) : 'THEBRAIN_API_URL and THEBRAIN_API_KEY must be set in .env',
   };
 }

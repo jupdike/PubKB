@@ -37,6 +37,7 @@ import {
 import { normalizeArxiv, normalizeDoi, normalizeOrcid, normalizeTitle, parseHal, parseWorkRef } from './ids.ts';
 import { libraryPaths } from './library.ts';
 import { AUTHORS_FROM, type MetaAuthor, resolveAuthors } from './authors.ts';
+import { type OrcidClient, withSurnames } from './surnames.ts';
 import { AliasIndex, type GarbledMark, listMetaKeys, mintPkbKey, type PdfVersion, readMeta, type Transcribed, type WorkMeta, writeMeta } from './meta.ts';
 import { isPreprintOnly, type OpenAlexClient, sharesAuthor, shortId, type Work } from './openalex.ts';
 import type { SyncResult } from './brain.ts';
@@ -48,6 +49,8 @@ export interface IngestContext {
   textExtraction: string;
   openalex: OpenAlexClient;
   arxiv: ArxivClient;
+  /** For authors' surnames. Without one, surnames are guessed (or kept from the meta file), and ORCID isn't asked. */
+  orcid?: OrcidClient;
   /** When given, each added, replaced or known work is written to the brain after the library. */
   brain?: { syncWork(key: string): Promise<SyncResult> };
   now?: () => Date;
@@ -357,6 +360,13 @@ export async function ingestFile(file: string, ctx: IngestContext, opts: IngestO
     brain: previous?.brain,
   });
 
+  // Surnames: ORCID's family names (cached), else guesses.
+  if (workMeta.authors?.length) {
+    const s = await withSurnames(workMeta.authors, ctx.orcid, previous?.authors);
+    workMeta.authors = s.authors;
+    warnings.push(...s.warnings);
+  }
+
   // 8. Write, in the order explained at the top of this file.
   let keptAs: string | undefined;
   if (previous) keptAs = await keepReplacedPdf(ctx.libraryDir, key, previous, sha256, now());
@@ -454,6 +464,8 @@ async function fileNewWork(
     : "not given: filed as a new work on the human's word";
   const identifiedBy = `--new (the human's word: a work OpenAlex doesn't have)${halNote ? `, ${halNote}` : ''}`;
   const file_ = (dir: string, ext: string) => `${dir}/${key}.${ext}`;
+  const named = await withSurnames(authors, ctx.orcid);
+  pdf.warnings.push(...named.warnings);
   const workMeta: WorkMeta = {
     key,
     aliases: [],
@@ -465,7 +477,7 @@ async function fileNewWork(
     title,
     year: n.year,
     years: n.version ? { [n.version]: n.year } : {},
-    authors,
+    authors: named.authors,
     ...(authors.length ? { authorsFrom: AUTHORS_FROM } : {}),
     references: [],
     pdf: {

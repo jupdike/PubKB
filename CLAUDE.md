@@ -61,6 +61,9 @@ All of these share `src/core/`.
   abstract that isn't in that text.
 - `pubkb reprint <work> --of <original>` — re-files a work as a reprint of
   another, under the original's key (DATA-MODEL.md, "Reprints").
+- `pubkb surnames` — gives every author a surname (ORCID's family name, else a
+  guess, marked as one) in the meta files, then in each Person thought's block
+  (DATA-MODEL.md, "Surnames").
 - `pubkb doctor` — checks that the library and the brain agree, and reports
   missing files, orphan thoughts and broken aliases.
 
@@ -91,7 +94,8 @@ All of these share `src/core/`.
    `Authorization` header, never the URL; no `mailto`) and read
    `data/cache/openalex/` before calling the API. Prefer singleton lookups
    (free) and filters to search, which costs ten times a filter. arXiv: at most
-   one request every 3 seconds, on a single connection.
+   one request every 3 seconds, on a single connection. ORCID (public API, for
+   surnames): read `data/cache/orcid/` first, one request at a time.
 10. **No destructive brain operations** (deleting thoughts or links) from MCP
     tools. The human does those in TheBrain. One exception is
     `pubkb_link_same_work` with `replaceCites`, on the human's word that two

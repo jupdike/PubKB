@@ -15,6 +15,7 @@ import type { Config } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './core/ids.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
+import type { OrcidClient } from './core/surnames.ts';
 import { authorCandidates, CandidateError } from './core/author-candidates.ts';
 import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
 import { markGarbled, type MarkGarbledResult } from './core/garbled.ts';
@@ -48,6 +49,8 @@ export interface ToolContext {
   config: Pick<Config, 'libraryDir' | 'port' | 'publicAbstracts' | 'textExtraction' | 'brainId'>;
   openalex: OpenAlexClient;
   arxiv: ArxivClient;
+  /** For authors' surnames. Without one, they're guessed. */
+  orcid?: OrcidClient;
   /** The local API client, or why there isn't one. */
   thebrain: TheBrainClient | string;
 }
@@ -419,7 +422,7 @@ export class PubkbTools {
         try {
           results = await ingest(
             target,
-            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, orcid: this.#ctx.orcid, brain: typeof writer === 'string' ? undefined : writer },
             { id: a.id, reprintOf: a.reprintOf, ...(newWork ? { newWork } : {}) },
           );
         } catch (err) {
@@ -448,7 +451,7 @@ export class PubkbTools {
         let r: AddAuthorsResult;
         try {
           r = await addAuthors(
-            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, orcid: this.#ctx.orcid, brain: typeof writer === 'string' ? undefined : writer },
             w.key,
             a.authors ?? [],
           );
@@ -474,7 +477,7 @@ export class PubkbTools {
         let r: SetAbstractResult;
         try {
           r = await setAbstract(
-            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, orcid: this.#ctx.orcid, brain: typeof writer === 'string' ? undefined : writer },
             w.key,
             {
               ...(a.text !== undefined ? { text: a.text } : {}),
@@ -519,7 +522,7 @@ export class PubkbTools {
         let r: ReprintResult;
         try {
           r = await fileAsReprint(
-            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, brain: typeof writer === 'string' ? undefined : writer },
+            { ...this.#ctx.config, openalex: this.#ctx.openalex, arxiv: this.#ctx.arxiv, orcid: this.#ctx.orcid, brain: typeof writer === 'string' ? undefined : writer },
             a.work,
             a.original,
           );

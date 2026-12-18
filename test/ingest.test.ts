@@ -287,8 +287,9 @@ test('an arXiv preprint: identified by its stamp, filed under its W-id, abstract
     assert.equal(meta.year, 2021);
     assert.deepEqual(meta.years, { arxiv: 2021 });
     assert.deepEqual(meta.authors, [
-      { position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: '0000-0002-1825-0097', institutions: ['I1'] },
-      { position: 2, name: 'Alan Turing', openalex: 'A2' },
+      // Surnames are guessed: these tests give ingest no ORCID client (test/surnames.test.ts has one).
+      { position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: '0000-0002-1825-0097', institutions: ['I1'], surname: 'Lovelace', surnameFrom: 'guess' },
+      { position: 2, name: 'Alan Turing', openalex: 'A2', surname: 'Turing', surnameFrom: 'guess' },
     ]);
     assert.equal(meta.venue, undefined, 'arXiv is a repository, not a venue');
     assert.deepEqual(meta.references, ['W9', 'W8']);
@@ -862,8 +863,9 @@ test('--new with authors: each looked up by OpenAlex author ID or ORCID, Person 
     const added = one(await h.run(file, { newWork: { year: 1843, version: 'techreport', authors: ['A1', `orcid:${GRACE_ORCID}`] } }), 'added');
     const meta = await readMeta(h.lib, added.key);
     assert.deepEqual(meta.authors, [
-      { position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: ADA_ORCID },
-      { position: 2, name: 'Grace Hopper', openalex: 'A7', orcid: GRACE_ORCID },
+      // No ORCID client in these tests, so the surnames are guesses.
+      { position: 1, name: 'Ada Lovelace', openalex: 'A1', orcid: ADA_ORCID, surname: 'Lovelace', surnameFrom: 'guess' },
+      { position: 2, name: 'Grace Hopper', openalex: 'A7', orcid: GRACE_ORCID, surname: 'Hopper', surnameFrom: 'guess' },
     ]);
     assert.equal(meta.authorsFrom, "the human's word (OpenAlex author IDs or ORCIDs)");
     assert.ok(added.brain && !('error' in added.brain));

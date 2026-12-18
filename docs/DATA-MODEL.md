@@ -73,7 +73,8 @@ library/
     ├── brain.json       IDs of the types, tags and link types pubkb uses in the brain (see "Writing the brain")
     └── cache/
         ├── openalex/    raw OpenAlex responses (below)
-        └── arxiv/       raw arXiv API responses (below)
+        ├── arxiv/       raw arXiv API responses (below)
+        └── orcid/       names from ORCID's public API (see "Surnames")
 ```
 
 ### `cache/openalex/`
@@ -120,7 +121,7 @@ and the CLI, say) don't coordinate, so avoid running both ingests together.
   "year": 2017,
   "years": { "arxiv": 2017, "published": 2017 },
   "authors": [
-    { "position": 1, "name": "…", "openalex": "A…", "orcid": "0000-…", "institutions": ["I…"] }
+    { "position": 1, "name": "…", "surname": "…", "surnameFrom": "orcid", "openalex": "A…", "orcid": "0000-…", "institutions": ["I…"] }
   ],
   "institutions": { "I…": { "name": "…", "ror": "0…" } },
   "venue": { "openalex": "S…", "name": "…", "type": "conference", "issn_l": "…" },
@@ -151,6 +152,8 @@ Fields worth explaining:
   its W-id is also in `aliases`.
 - `identifiedBy`: how ingest identified the PDF. This is the identifier and where
   it was found, `title search ("…")`, or `--id …` when the human chose.
+- `authors[].surname`: the author's family name, from ORCID
+  (`surnameFrom: "orcid"`) or guessed from `name` (`"guess"`). See "Surnames".
 - `ids.hal`: a HAL ID without its version (`hal-00637048`), for a work HAL
   has. Only a new work's, from the human, so far: OpenAlex lists HAL copies as
   locations, not as IDs.
@@ -439,6 +442,37 @@ reprint keeps it (the PDF is the same). A text layer pdftotext found unusable
 (`status: "unavailable"`) can't be marked: there's no text to distrust, and
 `--transcribed` already works for it.
 
+## Surnames
+
+OpenAlex gives an author's display name, not its parts, and a name alone can't
+say that Simon Peyton Jones's family name is "Peyton Jones" while Robert Endre
+Tarjan's is "Tarjan". ORCID records the split. So every author in a meta file
+gets a `surname`, with `surnameFrom` saying where it came from:
+
+- `orcid`: the `family-name` of the author's ORCID record, from ORCID's public
+  API (`https://pub.orcid.org/v3.0/<orcid>/personal-details`, no key needed).
+- `guess`: no ORCID, or its record keeps the name private. The guess is the
+  last word of `name`, or from its first particle on ("van Emde Boas", "Dal
+  Lago"), with a "Jr." or "III" set aside. "Family, Given" gives what's before
+  the comma.
+
+Every ORCID answer is cached in `data/cache/orcid/<orcid>.json` and read before
+any call, a missing record (404) included; an answer that never came (ORCID
+unreachable) isn't cached. Requests go one at a time, at least 200 ms apart, far
+below ORCID's limit of 24 a second.
+
+Ingest, `--new`, `pubkb authors` and `pubkb reprint` fill in surnames as they
+write a meta file. A surname ORCID gave is kept if ORCID can't be asked on a
+later rewrite. `pubkb surnames` fills in the whole library (only the meta files
+that change are rewritten), then writes each person's surname into their Person
+thought's block, once per person. It's safe to repeat, and run again it turns a
+guess into ORCID's surname once the record shows one. `pubkb doctor` counts the
+authors still without one.
+
+A surname is for display and sorting (the chart's labels, say). It never
+identifies anyone: people are still told apart only by ORCID or OpenAlex author
+ID (CLAUDE.md, rule 7).
+
 ## Local URL routes (`pubkb serve`)
 
 The base is `http://localhost:<port>`, where `<port>` comes from
@@ -586,6 +620,8 @@ they're known, and `reprint` (the reprint's W-id and DOI) for a reprint.
   the block already had them, new ones last: a merged Person reads
   `openalex: A5111853114, A5166890364, A5046429639, A5110321257`. While a merge
   is pending, `merging:` names the Persons to be deleted (see "Merging Persons").
+  `surname` and `surname_from` (`orcid` or `guess`) when the meta files have
+  them (see "Surnames"). The thought's name stays the display name.
 - **Organization:** `ror`, `openalex` (institution ID).
 - **Venue:** `openalex` (source ID), `issn_l` when there is one.
 

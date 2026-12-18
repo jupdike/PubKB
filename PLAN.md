@@ -263,6 +263,15 @@ Each phase ends with something that works on its own.
         ORCID first only when OpenAlex lists one for the authorship, and an
         ORCID with no works never appears there, so the survivor carries every
         author ID. `--ids` claims IDs that have no Person yet.
+- [x] **Surnames: ORCID's family name, else a guess.** For labels ("Peyton
+      Jones et al.") and, later, sorting Persons. Each author in a meta file
+      gets `surname` and `surnameFrom` (`orcid` or `guess`), and the Person
+      block shows them; thought names stay the display name. ORCID's public
+      API needs no key, and every answer is cached in `data/cache/orcid/`.
+      Writes that make a meta file fill them in; `pubkb surnames` backfills
+      the library and the Person blocks, and doctor counts what's missing.
+      A surname never identifies a person (rule 7). See DATA-MODEL.md,
+      "Surnames".
 
 ## Open decisions
 

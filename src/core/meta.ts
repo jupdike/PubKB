@@ -44,7 +44,19 @@ export interface WorkMeta {
   title?: string;
   year?: number;
   years?: Record<string, number>;
-  authors?: { position?: number; name: string; openalex?: string; orcid?: string; institutions?: string[] }[];
+  /**
+   * `surname`: ORCID's family name (`surnameFrom: 'orcid'`), or a guess from `name` (`'guess'`); see
+   * DATA-MODEL.md, "Surnames".
+   */
+  authors?: {
+    position?: number;
+    name: string;
+    surname?: string;
+    surnameFrom?: 'orcid' | 'guess';
+    openalex?: string;
+    orcid?: string;
+    institutions?: string[];
+  }[];
   /** A PKB- work only: where its authors came from (the human's word; DATA-MODEL.md, "New works"). */
   authorsFrom?: string;
   /** The authors' institutions by OpenAlex ID: names and ROR IDs for Organization thoughts. */

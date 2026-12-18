@@ -4,6 +4,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ArxivClient } from './core/arxiv.ts';
+import { librarySurnames, type LibrarySurnamesResult, OrcidClient } from './core/surnames.ts';
 import { setAbstract, type SetAbstractResult } from './core/abstract.ts';
 import { markGarbled, type MarkGarbledResult } from './core/garbled.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
@@ -84,6 +85,12 @@ Commands:
                     Re-file a work already in the library as a reprint of
                     another: its files move to the original's key, and its
                     old key becomes an alias.
+  surnames [--no-brain] [--json]
+                    Give every author in the library a surname: ORCID's
+                    family name ("Peyton Jones") when the author has an ORCID
+                    whose record shows one, else a guess from the name,
+                    marked as a guess. Then write each surname into the
+                    Person thought's block. Safe to repeat.
   sync [key...] [--json]
                     Write works from the library to the brain (default:
                     all of them). Safe to repeat: unchanged works write nothing.
@@ -130,6 +137,8 @@ async function main(argv: string[]): Promise<number> {
       return initCommand(args);
     case 'sync':
       return syncCommand(args);
+    case 'surnames':
+      return surnamesCommand(args);
     case 'links':
       return linksCommand(args);
     case 'mcp': {
@@ -245,11 +254,12 @@ async function ingestCommand(args: string[]): Promise<number> {
   const paths = libraryPaths(config.libraryDir);
   const openalex = openAlexClient(config, paths.openalexCache);
   const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const orcid = new OrcidClient({ cacheDir: paths.orcidCache });
   const writer = toBrain ? brainWriter(config, openalex) : undefined;
   if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
   let results: IngestResult[];
   try {
-    results = await ingest(target, { ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, { id, reprintOf, ...(newSpec ? { newWork: newSpec } : {}) });
+    results = await ingest(target, { ...config, openalex, arxiv, orcid, brain: typeof writer === 'string' ? undefined : writer }, { id, reprintOf, ...(newSpec ? { newWork: newSpec } : {}) });
   } catch (err) {
     console.error((err as Error).message);
     return 1;
@@ -297,11 +307,12 @@ async function reprintCommand(args: string[]): Promise<number> {
   const paths = libraryPaths(config.libraryDir);
   const openalex = openAlexClient(config, paths.openalexCache);
   const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const orcid = new OrcidClient({ cacheDir: paths.orcidCache });
   const writer = toBrain ? brainWriter(config, openalex) : undefined;
   if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
   let r: ReprintResult;
   try {
-    r = await fileAsReprint({ ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, work, of);
+    r = await fileAsReprint({ ...config, openalex, arxiv, orcid, brain: typeof writer === 'string' ? undefined : writer }, work, of);
   } catch (err) {
     console.error((err as Error).message);
     return 1;
@@ -357,11 +368,12 @@ async function authorsCommand(args: string[]): Promise<number> {
   const paths = libraryPaths(config.libraryDir);
   const openalex = openAlexClient(config, paths.openalexCache);
   const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const orcid = new OrcidClient({ cacheDir: paths.orcidCache });
   const writer = toBrain ? brainWriter(config, openalex) : undefined;
   if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
   let r: AddAuthorsResult;
   try {
-    r = await addAuthors({ ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, work, authors);
+    r = await addAuthors({ ...config, openalex, arxiv, orcid, brain: typeof writer === 'string' ? undefined : writer }, work, authors);
   } catch (err) {
     console.error((err as Error).message);
     return 1;
@@ -577,11 +589,12 @@ async function abstractCommand(args: string[]): Promise<number> {
   const paths = libraryPaths(config.libraryDir);
   const openalex = openAlexClient(config, paths.openalexCache);
   const arxiv = new ArxivClient({ cacheDir: paths.arxivCache });
+  const orcid = new OrcidClient({ cacheDir: paths.orcidCache });
   const writer = toBrain ? brainWriter(config, openalex) : undefined;
   if (typeof writer === 'string') console.error(`The brain won't be written: ${writer}. Run pubkb sync once it's fixed.`);
   let r: SetAbstractResult;
   try {
-    r = await setAbstract({ ...config, openalex, arxiv, brain: typeof writer === 'string' ? undefined : writer }, work, {
+    r = await setAbstract({ ...config, openalex, arxiv, orcid, brain: typeof writer === 'string' ? undefined : writer }, work, {
       ...(text !== undefined ? { text } : {}),
       ...(replace ? { replace } : {}),
       ...(transcribed ? { transcribed } : {}),
@@ -730,6 +743,38 @@ async function syncCommand(args: string[]): Promise<number> {
     console.log(`\nTheBrain: ${writer.client.usage.reads} reads, ${writer.client.usage.writes} writes.`);
   }
   return results.some((r) => 'error' in r) ? 1 : 0;
+}
+
+async function surnamesCommand(args: string[]): Promise<number> {
+  const unknown = args.find((a) => a !== '--json' && a !== '--no-brain');
+  if (unknown) {
+    console.error(`Unknown option: ${unknown}\n\n${USAGE}`);
+    return 2;
+  }
+  const config = loadConfig();
+  const paths = libraryPaths(config.libraryDir);
+  const writer = args.includes('--no-brain') ? undefined : brainWriter(config);
+  if (typeof writer === 'string') console.error(`Person thoughts won't be written: ${writer}. Run pubkb surnames again once it's fixed.`);
+  let r: LibrarySurnamesResult;
+  try {
+    r = await librarySurnames(config.libraryDir, new OrcidClient({ cacheDir: paths.orcidCache }), typeof writer === 'string' ? undefined : writer);
+  } catch (err) {
+    console.error(isUnreachable(err) ? `TheBrain can't be reached (${unreachableReason(err)}). The meta files were written; run pubkb surnames again.` : (err as Error).message);
+    return 1;
+  }
+  if (args.includes('--json')) console.log(JSON.stringify(r, null, 2));
+  else {
+    const a = r.authors;
+    console.log(`${r.works} works, ${a.total} authors: ${a.orcid} surnames from ORCID, ${a.guess} guessed from the name${a.none ? `, ${a.none} with none (no name)` : ''}.`);
+    console.log(`${r.worksChanged} meta files rewritten; ${r.orcidRequests} ORCID requests (the rest from the cache).`);
+    if (r.persons) {
+      const p = r.persons;
+      console.log(`Person thoughts: ${p.updated} updated, ${p.unchanged} already had it, ${p.none} not in the brain.`);
+      for (const x of p.ambiguous) console.log(`  several Person thoughts for ${x}: not written. Merge them first (pubkb merge-persons).`);
+    }
+    for (const w of r.warnings) console.log(`warning: ${w}`);
+  }
+  return r.warnings.length ? 1 : 0;
 }
 
 async function linksCommand(args: string[]): Promise<number> {
