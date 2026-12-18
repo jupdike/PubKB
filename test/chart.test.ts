@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { chartDot, chartGraph, citationChart, graphvizVersion, transitiveReduction, withHoverReveal } from '../src/core/chart.ts';
+import { chartDot, chartGraph, chartPage, citationChart, graphvizVersion, transitiveReduction, withHoverReveal } from '../src/core/chart.ts';
 import { ensureLibraryDirs } from '../src/core/library.ts';
 import { readMeta, type WorkMeta, writeMeta } from '../src/core/meta.ts';
 
@@ -65,6 +65,14 @@ test('withHoverReveal: hides the dashed citations, and shows a work\'s while its
   const svg = withHoverReveal('<?xml version="1.0"?>\n<svg width="1pt">\n<g/></svg>', ['W1', 'W2']);
   assert.match(svg, /<svg width="1pt">\n<style>\n\.dash \{ visibility: hidden; \}/);
   assert.match(svg, /svg:has\(#n-W2:hover\) \.c-W2 \{ visibility: visible; \}/);
+  assert.match(svg, /\.dash\.show \{ visibility: visible; \}/, 'what the page\'s hover script sets, for browsers without :has');
+});
+
+test('chartPage: the SVG inline, without its XML prolog, scaled to the window, with the hover script', () => {
+  const html = chartPage('<?xml version="1.0"?>\n<!DOCTYPE svg>\n<svg viewBox="0 0 1 1"><g/></svg>\n');
+  assert.match(html, /<body>\n<svg viewBox="0 0 1 1"><g\/><\/svg>\n<\/body>/);
+  assert.doesNotMatch(html, /<\?xml|DOCTYPE svg/);
+  assert.match(html, /svg \{ display: block; width: 100%; height: auto; max-height: 100vh; \}/);
 });
 
 test('citationChart: drawn once, then from data/chart/ until a meta file changes', { skip: noGraphviz }, async () => {

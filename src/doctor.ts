@@ -148,7 +148,7 @@ export async function checkSurnames(libraryDir: string): Promise<Check[]> {
   return [ok('Surnames', `every author has one: ${total - guessed} from ORCID, ${guessed} guessed from the name`)];
 }
 
-/** Graphviz draws the citation chart (pubkb chart, /chart/citations.svg); nothing else needs it. */
+/** Graphviz draws the citation chart (pubkb chart, /chart); nothing else needs it. */
 export async function checkGraphviz(): Promise<Check[]> {
   const version = await graphvizVersion();
   return version

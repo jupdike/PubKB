@@ -67,7 +67,7 @@ All of these share `src/core/`.
   guess, marked as one) in the meta files, then in each Person thought's block
   (DATA-MODEL.md, "Surnames").
 - `pubkb chart [--out <file>]` — draws the citation chart (DATA-MODEL.md, "The
-  citation chart"); `pubkb serve` serves it at `/chart/citations.svg`.
+  citation chart"); `pubkb serve` shows it at `/chart`.
 - `pubkb doctor` — checks that the library and the brain agree, and reports
   missing files, orphan thoughts and broken aliases.
 

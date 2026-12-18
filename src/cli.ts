@@ -10,7 +10,7 @@ import { markGarbled, type MarkGarbledResult } from './core/garbled.ts';
 import { type AddAuthorsResult, addAuthors } from './core/authors.ts';
 import { type AuthorCandidatesResult, authorCandidates } from './core/author-candidates.ts';
 import { BrainWriter, type MergePersonsResult, type SyncResult } from './core/brain.ts';
-import { CHART_PATH, type ChartFormat, type CitationChart, citationChart, renderChart } from './core/chart.ts';
+import { CHART_PAGE_PATH, type ChartFormat, type CitationChart, citationChart, renderChart } from './core/chart.ts';
 import { type Config, ConfigError, loadConfig, localBaseUrl } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { type BrainOutcome, ingest, type IngestResult, type NewWork } from './core/ingest.ts';
@@ -96,7 +96,7 @@ Commands:
                     Draw the citation chart: the library's works on a ring of
                     years, with their citations. Alone: draws it again if the
                     library changed, into data/chart/citations.svg, which
-                    pubkb serve serves at /chart/citations.svg. --out: also
+                    pubkb serve shows at /chart (a page with hover). --out: also
                     write it there, as SVG (with hover), PDF or PNG.
                     Needs Graphviz.
   sync [key...] [--json]
@@ -779,7 +779,7 @@ async function chartCommand(args: string[]): Promise<number> {
     console.error((err as Error).message);
     return 1;
   }
-  const url = localBaseUrl(config) + CHART_PATH;
+  const url = localBaseUrl(config) + CHART_PAGE_PATH;
   if (args.includes('--json')) console.log(JSON.stringify({ url, file: chart.file, ...(out ? { out } : {}), drawn: chart.drawn, renderedAt: chart.renderedAt, stats: chart.stats }, null, 2));
   else {
     const s = chart.stats;

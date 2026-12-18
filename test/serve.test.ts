@@ -195,4 +195,17 @@ test('the citation chart: an SVG, drawn once and then served from data/chart/, t
   assert.doesNotMatch(svg, /<script/);
   assert.equal(await (await get('/chart/citations.svg')).text(), svg, 'the same chart, from the cache');
   assert.equal((await get('/chart/citations.svg', { method: 'HEAD' })).status, 200);
+
+  // The page: the same SVG inline, with the hover script, which is all it may run.
+  const pageRes = await get('/chart');
+  assert.equal(pageRes.status, 200);
+  assert.equal(pageRes.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(pageRes.headers.get('content-security-policy') ?? '', /script-src 'self'/);
+  const html = await pageRes.text();
+  assert.match(html, /^<!doctype html>/);
+  assert.match(html, /<script src="\/chart\/hover\.js" defer><\/script>/);
+  assert.ok(html.includes(svg.slice(svg.indexOf('<svg'))));
+  const js = await get('/chart/hover.js');
+  assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.match(await js.text(), /classList\.toggle\('show', on\)/);
 });

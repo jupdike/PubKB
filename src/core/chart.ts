@@ -18,7 +18,7 @@ import { listMetaKeys, readMeta, type WorkMeta } from './meta.ts';
 import { firstAuthorLabel } from './surnames.ts';
 
 /** Bump when the drawing changes, so cached charts are drawn again. */
-export const CHART_VERSION = 1;
+export const CHART_VERSION = 2;
 
 // Layout knobs, in points (72 to the inch).
 const SPACING = 30; // between consecutive years along the ring
@@ -295,12 +295,14 @@ export async function chartDot(libraryDir: string): Promise<{ dot: string; stats
 }
 
 /**
- * In the SVG only: the dashed citations are hidden, and a work's show while the pointer is on its dot
- * (CSS :has, no script). Works where the SVG is opened directly or inlined, not in an <img>.
+ * In the SVG only: the dashed citations are hidden, and a work's show while the pointer is on its dot:
+ * by CSS :has where the SVG itself is opened in a browser, and by HOVER_JS (the `show` class) on the
+ * chart's page, for browsers without :has (TheBrain's content pane, for one).
  */
 export function withHoverReveal(svg: string, keys: string[]): string {
   const rules = [
     '.dash { visibility: hidden; }',
+    '.dash.show { visibility: visible; }',
     '.dash path { stroke-opacity: 0.6; }',
     '.dash polygon { fill-opacity: 0.6; stroke-opacity: 0.6; }',
     ...keys.map((k) => `svg:has(#n-${k}:hover) .c-${k} { visibility: visible; }`),
@@ -402,8 +404,40 @@ export async function citationChart(libraryDir: string, opts: { refresh?: boolea
   return { svg: data, file, stats, drawn: true, renderedAt };
 }
 
-/** The chart's route in `pubkb serve`. */
+/** The chart's routes in `pubkb serve`: the SVG, and the page that shows it with the hover script. */
 export const CHART_PATH = '/chart/citations.svg';
+export const CHART_PAGE_PATH = '/chart';
+export const CHART_SCRIPT_PATH = '/chart/hover.js';
+
+/** On the chart's page: shows a work's dashed citations while the pointer is on its dot. */
+export const HOVER_JS = `// pubkb: on the citation chart, a work's dashed citations show while the pointer is on its dot.
+function pubkbHover(event, on) {
+  const node = event.target instanceof Element ? event.target.closest('g.node') : null;
+  if (!node || !node.id.startsWith('n-')) return;
+  for (const el of document.getElementsByClassName('c-' + node.id.slice(2))) el.classList.toggle('show', on);
+}
+document.addEventListener('mouseover', (e) => pubkbHover(e, true));
+document.addEventListener('mouseout', (e) => pubkbHover(e, false));
+`;
+
+/**
+ * The chart's page: the SVG inline (so it's a document, not a picture, wherever it's shown), scaled to
+ * the window, with HOVER_JS. Everything in the SVG comes from Graphviz, which escapes the titles.
+ */
+export function chartPage(svg: string): string {
+  const open = svg.indexOf('<svg');
+  const inline = open < 0 ? svg : svg.slice(open);
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Citation chart</title>
+<style>
+html, body { margin: 0; background: #fff; }
+svg { display: block; width: 100%; height: auto; max-height: 100vh; }
+</style>
+<script src="${CHART_SCRIPT_PATH}" defer></script>
+</head><body>
+${inline}</body></html>
+`;
+}
 
 /** The name of the URL attachment on the Publication type thought. */
 export const CHART_ATTACHMENT = 'Citation chart';

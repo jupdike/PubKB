@@ -11,7 +11,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ArxivClient } from './core/arxiv.ts';
 import { BrainWriter, statusOf } from './core/brain.ts';
-import { CHART_ATTACHMENT, CHART_PATH, citationChart, GraphvizError } from './core/chart.ts';
+import { CHART_ATTACHMENT, CHART_PAGE_PATH, CHART_PATH, citationChart, GraphvizError } from './core/chart.ts';
 import { type Config, localBaseUrl } from './core/config.ts';
 import { isUnreachable, unreachableReason } from './core/http.ts';
 import { likelySameWork, normalizeDoi, normalizeOpenAlexId, normalizeOrcid, normalizeTitle, type WorkFacts } from './core/ids.ts';
@@ -307,8 +307,8 @@ export class PubkbTools {
    * brain has a thought for it.
    */
   /**
-   * Draws the citation chart when the library has changed (or `refresh`), and attaches its URL in
-   * `pubkb serve` to the Publication type thought, once. The URL always serves the current chart.
+   * Draws the citation chart when the library has changed (or `refresh`), and attaches the URL of its
+   * page in `pubkb serve` to the Publication type thought, once. The URL always serves the current chart.
    */
   async chart(a: { attach?: boolean; refresh?: boolean }) {
     return this.#metered(async () => {
@@ -319,7 +319,8 @@ export class PubkbTools {
         if (err instanceof GraphvizError) throw new ToolError(err.message);
         throw err;
       }
-      const url = localBaseUrl(this.#ctx.config) + CHART_PATH;
+      const base = localBaseUrl(this.#ctx.config);
+      const url = base + CHART_PAGE_PATH;
       let attachment: { thoughtId: string; result: 'added' | 'present' | 'elsewhere' } | { error: string } | undefined;
       if (a.attach !== false) {
         const w = this.#writerOrReason();
@@ -335,6 +336,7 @@ export class PubkbTools {
       }
       return {
         url,
+        svg: base + CHART_PATH,
         file: chart.file,
         drawn: chart.drawn,
         renderedAt: chart.renderedAt,

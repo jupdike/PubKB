@@ -490,7 +490,9 @@ The base is `http://localhost:<port>`, where `<port>` comes from
 | `/w/<key>/text` | The extracted text (`text/plain`) |
 | `/w/<key>/meta` | The meta JSON |
 | `/` | A list of every work in the library, by year |
-| `/chart/citations.svg` | The citation chart (below), drawn again whenever a meta file has changed |
+| `/chart` | The citation chart's page (below): the SVG inline, scaled to the window, with `/chart/hover.js` for the hover |
+| `/chart/citations.svg` | The citation chart as an SVG, drawn again whenever a meta file has changed |
+| `/chart/hover.js` | The page's script: shows a work's dashed citations while the pointer is on its dot |
 | `/health` | `{"service": "pubkb"}`, so `pubkb doctor` can tell pubkb from anything else on the port |
 
 An alias key returns a 301 redirect to the same route under the canonical key.
@@ -504,8 +506,8 @@ pointing its own domain at your machine (DNS rebinding).
 
 ## The citation chart
 
-`pubkb chart`, the MCP tool `pubkb_chart`, and `pubkb serve` at
-`/chart/citations.svg` draw the library's citations as an SVG:
+`pubkb chart`, the MCP tool `pubkb_chart`, and `pubkb serve` at `/chart` (a
+page) and `/chart/citations.svg` draw the library's citations as an SVG:
 
 - **Dots.** One per work. A dot's diameter grows with the square of its share
   of the most-cited work's citations (counting citations from library works
@@ -521,9 +523,10 @@ pointing its own domain at your machine (DNS rebinding).
 - **Arrows.** From the citing work to the cited one. The thick ones are the
   skeleton, the transitive reduction: A → C is left out of it when A reaches C
   through other citations. The rest are dashed. In the SVG they're hidden until
-  the pointer is on one of their two dots (CSS `:has`, no script; it works where
-  the SVG is opened directly, not in an `<img>`). The PDF and PNG show them
-  all. A citation of a newer work is red.
+  the pointer is on one of their two dots. The page does that with a small
+  script (`/chart/hover.js`): in TheBrain's content pane, the SVG with CSS
+  `:has` alone didn't react to the pointer. The bare SVG does it with `:has`,
+  where it's opened directly in a browser. The PDF and PNG show them all. A citation of a newer work is red.
 - **Hover.** A dot's tooltip is its first author's surname, with "et al." when
   there are more (see "Surnames"), then the year, title, key and how many
   library works cite it.
@@ -534,9 +537,10 @@ computes the layout. The SVG is kept in `data/chart/citations.svg`, with
 it was drawn from, so it's drawn again only when the library changes. `pubkb
 chart --out <file>` also writes it elsewhere, as SVG, PDF or PNG.
 
-`pubkb_chart` attaches the chart's local URL to the Publication type thought,
-once, as `Citation chart`. That URL always serves the current chart, so nothing
-in the brain is ever replaced.
+`pubkb_chart` attaches the page's local URL (`/chart`) to the Publication type
+thought, once, as `Citation chart`. That URL always serves the current chart,
+so nothing in the brain is ever replaced. The page runs only its own script
+(`script-src 'self'`).
 
 ## Brain schema
 

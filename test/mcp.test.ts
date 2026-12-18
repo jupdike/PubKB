@@ -285,7 +285,8 @@ test('pubkb_chart: draws the chart, attaches its URL to the Publication type tho
   const h = await harness();
   try {
     const first = await h.call('pubkb_chart');
-    assert.equal(first.url, 'http://localhost:8780/chart/citations.svg');
+    assert.equal(first.url, 'http://localhost:8780/chart');
+    assert.equal(first.svg, 'http://localhost:8780/chart/citations.svg');
     assert.equal(first.drawn, true);
     assert.deepEqual(
       { works: first.stats.works, linked: first.stats.linked, citations: first.stats.citations, skeleton: first.stats.skeleton },
@@ -293,7 +294,7 @@ test('pubkb_chart: draws the chart, attaches its URL to the Publication type tho
     );
     const type = h.brain.byName('Publication', 2)[0]!.id;
     assert.deepEqual(first.attachment, { thoughtId: type, result: 'added' });
-    assert.deepEqual(h.brain.urlsOf(type), ['Citation chart http://localhost:8780/chart/citations.svg']);
+    assert.deepEqual(h.brain.urlsOf(type), ['Citation chart http://localhost:8780/chart']);
 
     const second = await h.call('pubkb_chart');
     assert.equal(second.drawn, false, 'the library is unchanged');

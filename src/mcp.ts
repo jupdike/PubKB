@@ -130,8 +130,9 @@ export const TOOLS: ToolDef[] = [
     description:
       "The library's citation chart: every work a dot on a ring of years (oldest at the top, clockwise), sized by how many library works cite it, " +
       'with an arrow from each citing work to each work it cites. Thick arrows are the skeleton (citations no longer path implies); in the SVG ' +
-      'the others show, dashed, while the pointer is on a dot. Draws it again if the library changed, and attaches its URL in pubkb serve ' +
-      '(/chart/citations.svg) to the Publication type thought, once (attach: false to skip). Returns the URL, the SVG file and what the chart shows. ' +
+      'the others show, dashed, while the pointer is on a dot. Draws it again if the library changed, and attaches the URL of its page in ' +
+      'pubkb serve (/chart, interactive; the bare SVG is /chart/citations.svg) to the Publication type thought, once (attach: false to skip). ' +
+      'Returns the URLs, the SVG file and what the chart shows. ' +
       'Needs Graphviz. No OpenAlex calls.',
     inputSchema: {
       type: 'object',
