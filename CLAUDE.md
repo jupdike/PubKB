@@ -144,7 +144,7 @@ All of these share `src/core/`.
 | "What should I read next?" | `pubkb_frontier` (read-only; it needs no stubs) |
 | "X has no abstract" / "arXiv timed out for X" | `pubkb_set_abstract` with no text (arXiv's, if X has an arXiv ID). If that can't, read the text and pass the abstract word for word as `text`; never paraphrase or fill gaps |
 | "X's text is garbled" (a scan's OCR layer) | `pubkb_mark_garbled`, only on the human's word: never because the text looks bad to you (say so and ask). Then read X's pages from `pdfPath`, not its text |
-| "Fix X's abstract" when X's text is marked garbled | Transcribe the abstract from the page images (`pdfPath`) exactly as printed, and `pubkb_set_abstract` with `text`, `transcribed: "pages"` (`"human"` if the human gave it) and `replace` over a clipping. Never paraphrase or fill gaps |
+| "Fix X's abstract" when X's text is marked garbled, or has none of the page's words | Transcribe the abstract from the page images (`pdfPath`) exactly as printed, and `pubkb_set_abstract` with `text`, `transcribed: "pages"` (`"human"` if the human gave it) and `replace` over a clipping. Never paraphrase or fill gaps |
 | "Show me the citation graph" / "update the chart" | `pubkb_chart`: it attaches the chart's URL to the Publication type thought once; the URL always serves the current chart |
 | "Read X's abstract / paper" | `pubkb_read_abstract` / `pubkb_read_text` (or open the PDF path directly) |
 

@@ -388,7 +388,8 @@ warning), and the clipper needs an "Abstract" heading, which some papers
   `transcribed` the word-for-word check runs as usual, and its refusal
   mentions `transcribed` when the layer is marked; with no text layer, text
   without `transcribed` is refused, pointing to it. A work whose text layer
-  is there and unmarked is refused `transcribed`.
+  is there and unmarked is refused `transcribed`, unless the layer has none
+  of the page's words (below).
 
 A transcribed abstract still gets a weak check: at least 75% of its distinct
 words of four letters or more must be words of pages 1–3 (the stored text's
@@ -408,6 +409,23 @@ none is made: the result has no `wordsFound`, says `unchecked: true`, and
 warns that the abstract rests on the transcription alone. pubkb doesn't
 pretend to verify it. (First case: W134510267, van Emde Boas, *Machine Models
 and Simulations*, filed with a scan of the 1988 ITLI draft.)
+
+A text layer with none of the page's words counts as no text layer. Fonts
+whose glyphs decode to the wrong letters can form word-like tokens that pass
+ingest's test (`text.status: "ok"`), yet carry none of the paper's words. The
+words pubkb knows are on the page are its title's (from OpenAlex, or the
+human's) and the transcription's: when the first three pages (stored text and
+reading order) have none of either's words of four letters or more, the layer
+is called *pageless*, and `transcribed` is taken without a mark, as for no
+text layer: `unchecked: true`, `wordsFound: 0`, and a warning that says why.
+The title is what makes this safe. Another paper's abstract can share no
+words with a real layer's first pages (short, synthetic ones), but a real
+layer has the title on page 1, so it never counts as pageless. A title with no
+word of four letters or more, or a PDF pdftotext can't read now, leaves the
+layer as it is, and the refusals stand. A clipping without `transcribed` that
+isn't in a pageless layer is refused with a pointer to `transcribed`. Nothing
+is recorded: `text.status` stays `"ok"`, and the judgment is made again on each
+call.
 
 The abstract file is written first, then the meta file (the commit point),
 then the brain. When a published PDF replaces a work's PDF and ingest finds no

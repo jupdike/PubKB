@@ -226,10 +226,11 @@ export const TOOLS: ToolDef[] = [
       "PDF's text (case, spacing, punctuation and line-break hyphens aside), filed as source pdf, clippedBy hand, never public. Never " +
       'replaces arXiv\'s abstract; replaces an earlier clipping only with replace. Result added, replaced or unchanged. ' +
       'Only when the human has marked the text layer garbled (pubkb_get or pubkb_read_text say garbled), or the PDF has no text ' +
-      "layer (pubkb_read_text says status unavailable): text with transcribed, pages if you transcribed it from the PDF's page " +
+      "layer (pubkb_read_text says status unavailable, or its first pages have none of the words of the title nor of your " +
+      "transcription, which counts as none): text with transcribed, pages if you transcribed it from the PDF's page " +
       'images (pdfPath), as printed, or human if the human gave it to you. It is filed as transcribed, not clipped. A garbled layer ' +
       'gets a weak check (most of its words must be on the first pages; wordsFound); with no text layer nothing can check it, and ' +
-      'the result says unchecked. Never paraphrase or fill gaps.',
+      'the result says unchecked (with wordsFound 0 for a layer that counts as none). Never paraphrase or fill gaps.',
     inputSchema: {
       type: 'object',
       properties: {

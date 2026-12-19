@@ -12,7 +12,9 @@
 //   from the page images, or the human gave. The text can't have it word for word, so it's filed as
 //   transcribed, not clipped. A garbled layer gets a weak check: most of its words must be on the first
 //   pages (TRANSCRIBED_SHARE), which catches another paper's abstract but not a paraphrase. With no text
-//   layer there is nothing to check it against: it's filed unchecked, and the result says so.
+//   layer there is nothing to check it against: it's filed unchecked, and the result says so. A text layer
+//   with no words of the page counts as none (pageless): its first pages have none of the words of the
+//   work's title nor of the transcription, as undecodable fonts that happen to form word-like tokens give.
 //
 // Order of writes: data/abstract/<key>.md, then the meta file (the commit point), then the brain.
 
@@ -88,14 +90,8 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
 
   const garbled = meta.text?.garbled;
   // pdftotext's own finding that the PDF has no usable text layer: no mark is needed to transcribe from its pages.
-  const noText = Boolean(meta.pdf?.file) && meta.text?.status === 'unavailable';
+  const noTextLayer = Boolean(meta.pdf?.file) && meta.text?.status === 'unavailable';
   if (opts.transcribed !== undefined && opts.text === undefined) throw new Error('transcribed goes with text: the abstract transcribed. Nothing was changed.');
-  if (opts.transcribed !== undefined && !garbled && !noText) {
-    throw new Error(
-      `transcribed is only for a work whose PDF has no text layer, or whose text layer the human marked garbled, and ${key}'s ` +
-        `has one that isn't marked. Copy the abstract from its text (pubkb_read_text) and leave transcribed out. Nothing was changed.`,
-    );
-  }
 
   let next: { text: string; source: AbstractSource; clippedBy?: 'hand'; transcribed?: Transcribed };
   let wordsFound: number | undefined;
@@ -113,6 +109,17 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
     if (current && !opts.replace) {
       throw new Error(`${key} already has an abstract from the PDF (clipped or transcribed). Pass replace to replace it. Nothing was changed.`);
     }
+    // A text layer with none of the page's words, as far as pubkb knows them (the title's, and this text's), counts as
+    // none. Looked for here only for a transcription; a clipping that isn't in the text looks for it below.
+    const pageless = opts.transcribed !== undefined && !noTextLayer ? await pagelessLayer(ctx, key, meta, text) : undefined;
+    const noText = noTextLayer || pageless !== undefined;
+    if (opts.transcribed !== undefined && !garbled && !noText) {
+      throw new Error(
+        `transcribed is only for a work whose PDF has no text layer, or whose text layer the human marked garbled, and ${key}'s ` +
+          `has one that isn't marked (its first ${CHECK_PAGES} pages have words of its title or of that abstract). Copy the ` +
+          `abstract from its text (pubkb_read_text) and leave transcribed out. Nothing was changed.`,
+      );
+    }
     if (noText && !opts.transcribed) {
       throw new Error(
         `${key}'s PDF has no text layer (pdftotext found none), so a clipping can't be checked against it. If the abstract was ` +
@@ -123,9 +130,15 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
       throw new Error(`${key} has no usable text, so a clipping can't be checked against the PDF. Nothing was changed.`);
     }
     if (opts.transcribed && noText) {
-      // Nothing to check it against: no word-share, and the result says it's unchecked.
+      // Nothing to check it against: the result says it's unchecked (with wordsFound 0 for a pageless layer).
       unchecked = true;
-      warnings.push(`${key}'s PDF has no text layer, so this abstract wasn't checked against it: it rests on the transcription alone.`);
+      if (pageless) wordsFound = 0;
+      warnings.push(
+        noTextLayer
+          ? `${key}'s PDF has no text layer, so this abstract wasn't checked against it: it rests on the transcription alone.`
+          : `${key}'s text layer counts as none (${pagelessWhy(pageless!)}), so this abstract wasn't checked against it: it rests ` +
+              `on the transcription alone.`,
+      );
       next = { text, source: 'pdf', transcribed: opts.transcribed };
     } else if (opts.transcribed) {
       const share = await wordShare(ctx, key, text);
@@ -141,12 +154,16 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
       next = { text, source: 'pdf', transcribed: opts.transcribed };
     } else {
       if (!(await inPdf(ctx, key, text))) {
+        const none = garbled ? undefined : await pagelessLayer(ctx, key, meta, text);
         throw new Error(
           `That abstract isn't in ${key}'s text word for word (case, spacing, punctuation and line-break hyphens aside). ` +
             (garbled
               ? `The human marked ${key}'s text layer garbled: if the abstract was transcribed from the page images or given by ` +
                 `the human, say so with transcribed (pages or human). Nothing was changed.`
-              : `Copy it from the extracted text (pubkb_read_text, or data/text/${key}.txt). Nothing was changed.`),
+              : none
+                ? `Its text layer counts as none (${pagelessWhy(none)}): if the abstract was transcribed from the page images ` +
+                  `(pdfPath) as printed, or given by the human, say so with transcribed (pages or human). Nothing was changed.`
+                : `Copy it from the extracted text (pubkb_read_text, or data/text/${key}.txt). Nothing was changed.`),
         );
       }
       next = { text, source: 'pdf', clippedBy: 'hand' };
@@ -166,7 +183,7 @@ export async function setAbstract(ctx: IngestContext, workRef: string, opts: Set
           `Read the abstract from the PDF's pages (pdfPath) and pass it as text, with transcribed: pages. Nothing was changed.`,
       );
     }
-    if (noText) {
+    if (noTextLayer) {
       throw new Error(
         `${key}'s PDF has no text layer (pdftotext found none), so pubkb can't clip an abstract from it, and it has no arXiv ID. ` +
           `Read the abstract from the PDF's pages (pdfPath) and pass it as text, with transcribed: pages. Nothing was changed.`,
@@ -270,13 +287,47 @@ export function wordsOf(text: string): string[] {
  * the lines of a column. Whole words, not substrings, and only the first pages, where the abstract is.
  */
 async function wordShare(ctx: IngestContext, key: string, abstract: string): Promise<{ found: number; of: number }> {
+  return shareIn(await firstPageWords(ctx, key), abstract);
+}
+
+/** The words of the work's first pages: the stored text's (pdftotext's configured mode) and in reading order. */
+async function firstPageWords(ctx: IngestContext, key: string): Promise<Set<string>> {
   const paths = libraryPaths(ctx.libraryDir);
   const stored = (await readFile(paths.text(key), 'utf8').catch(() => '')).split('\f').slice(0, CHECK_PAGES).join('\n');
   const reading = await extractText('pdftotext', paths.pdf(key), '-', { first: 1, last: CHECK_PAGES });
-  const have = new Set([...wordsOf(stored), ...wordsOf(reading)]);
-  const want = [...new Set(wordsOf(abstract).filter((w) => [...w].length >= 4))];
+  return new Set([...wordsOf(stored), ...wordsOf(reading)]);
+}
+
+/** How many of `text`'s distinct words of four letters or more are in `have`. */
+function shareIn(have: Set<string>, text: string): { found: number; of: number } {
+  const want = [...new Set(wordsOf(text).filter((w) => [...w].length >= 4))];
   return { found: want.filter((w) => have.has(w)).length, of: want.length };
 }
+
+type Pageless = { titleWords: number; abstractWords: number };
+
+/**
+ * When the work's text layer has none of the words pubkb knows are on its pages: none of its title's words
+ * (of four letters or more) and none of `abstract`'s are words of its first pages. A layer of real text
+ * has the title on page 1, so this isn't one; undecodable fonts can still pass ingest's test (textUsable)
+ * when their glyphs happen to form word-like tokens. Such a layer counts as no text layer. Undefined when
+ * the layer has any of those words, when the title or the abstract has no word to look for, or when the
+ * work has no text layer pubkb reads.
+ */
+async function pagelessLayer(ctx: IngestContext, key: string, meta: WorkMeta, abstract: string): Promise<Pageless | undefined> {
+  if (meta.text?.status !== 'ok' || !meta.pdf?.file || !meta.title) return undefined;
+  // A PDF pdftotext can't read now can't be judged: the refusals stand.
+  const have = await firstPageWords(ctx, key).catch(() => undefined);
+  if (!have) return undefined;
+  const title = shareIn(have, meta.title);
+  const text = shareIn(have, abstract);
+  if (title.of === 0 || text.of === 0 || title.found > 0 || text.found > 0) return undefined;
+  return { titleWords: title.of, abstractWords: text.of };
+}
+
+const pagelessWhy = (p: Pageless): string =>
+  `its first ${CHECK_PAGES} pages have none of the ${p.titleWords} words of its title, nor of the ${p.abstractWords} of that abstract, ` +
+  `of four letters or more`;
 
 /** The clipper, as ingest runs it: pages 1–2 in reading order, then in the stored text's layout. */
 async function clipFromPdf(ctx: IngestContext, key: string, meta: WorkMeta): Promise<string | undefined> {

@@ -1032,6 +1032,37 @@ test('a PDF with no text layer: an abstract transcribed from its pages, without 
   }
 });
 
+test('a text layer with none of the page\'s words counts as none: a transcription is filed unchecked', { skip }, async () => {
+  const h = await harness((filter) => (filter.includes('type:!preprint') ? [] : [JOURNAL_ONLY]));
+  try {
+    // Fonts whose glyphs decode to other letters (here, shifted by three): word-like tokens, so ingest's
+    // textUsable passes the layer, but none of the page's words are in it.
+    const shift = (t: string) => t.replace(/[a-z]/gi, (c) => {
+      const a = c <= 'Z' ? 65 : 97;
+      return String.fromCharCode(((c.charCodeAt(0) - a + 3) % 26) + a);
+    });
+    const line = shift('A standard method for securing untrusted code is code rewriting, whereby operations are checked.');
+    await h.drop('shifted.pdf', makePdf({ pages: [Array(12).fill(line), Array(12).fill(line)] }));
+    const review = one(await h.run(), 'review');
+    one(await h.run(path.join(h.lib, review.movedTo), { id: '10.5555/jsr.2021.42' }), 'added');
+    assert.equal((await readMeta(h.lib, 'W200')).text?.status, 'ok');
+    const printed = 'We count the edges of every graph we never drew, twice, and then once more for good measure.';
+
+    // A clipping can't be in it: the refusal points to transcribed.
+    await assert.rejects(setAbstract(h.ctx, 'W200', { text: printed }), /W200's text word for word .*\. Its text layer counts as none \(its first 3 pages have none of the 3 words of its title, nor of the \d+ of that abstract.*say so with transcribed/);
+    assert.equal((await readMeta(h.lib, 'W200')).abstract, undefined);
+
+    // Transcribed from the pages: no mark needed; filed unchecked, with wordsFound 0.
+    const r = await setAbstract(h.ctx, 'W200', { text: printed, transcribed: 'pages' });
+    assert.deepEqual([r.result, r.source, r.transcribed, r.wordsFound, r.unchecked], ['added', 'pdf', 'pages', 0, true]);
+    assert.ok(r.warnings.some((w) => /W200's text layer counts as none .* rests on the transcription alone/.test(w)));
+    assert.deepEqual((await readMeta(h.lib, 'W200')).abstract, { file: 'abstract/W200.md', source: 'pdf', public: false, transcribed: 'pages' });
+    assert.equal((await readMeta(h.lib, 'W200')).text?.status, 'ok');
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('a PDF with no text layer: transcribed never replaces arXiv\'s abstract', { skip }, async () => {
   const h = await harness();
   try {

@@ -213,6 +213,16 @@ Each phase ends with something that works on its own.
       pdftotext's own finding, not a judgment. With no text the weak check
       can't run, so it's skipped, not faked: no `wordsFound`, `unchecked:
       true` and a warning. Everything else is as for a garbled layer.
+- [x] **A text layer with none of the page's words counts as none.** Fonts
+      that decode to the wrong letters can pass ingest's `textUsable` (word-like
+      tokens) while carrying none of the paper's words, and `transcribed` was
+      refused on such a layer (unmarked), or failed the weak check (marked).
+      Now, when the first three pages have none of the words (four letters or
+      more) of the title or of the transcription, `transcribed` is taken as for
+      no text layer: `unchecked`, `wordsFound: 0`, a warning. The title is the
+      safeguard: another paper's abstract can score 0 on a real layer, but a
+      real layer has the title. Judged per call; `text.status` isn't changed
+      (DATA-MODEL.md, "Abstracts after ingest").
 
 - [x] **Author candidates: read-only, for the human to choose.** OpenAlex
       can list an author with `author.id` null (first case: Xavier Leroy on
